@@ -59,6 +59,7 @@ struct USB4PortSlot {
     bool         xdomainProbed;  // True if SW CM probed an inter-domain peer on this slot
     bool         xdomainActive;  // True if an active SW CM XDomain link is bound to this slot
     bool         ltrDirty;       // True if a downstream PCIe device sent LTR since last TRP reset
+    bool         adoptedTunnel;  // True if PCIe tunnel was firmware-established and adopted read-only
     bool         bootResetDone;  // One-shot cold-boot/reboot DPR recovery attempted
     uint8_t      hotPlugRetries; // Training-state retry counter for MSI hotplug events
     uint32_t     lane0SupSpeed;  // Cached LANE_ADP_CS_0[19:16]

@@ -3387,6 +3387,20 @@ void OpenUSB4::tearDownDownstreamPCIe(USB4PortSlot *slot) {
     }
     if (fPhoenix) {
         if (fPath.written) phoenixUndo(false);
+        else if (slot->adoptedTunnel) {
+            // Adopted firmware tunnel: we programmed nothing (fPath empty),
+            // but clear host-side adapter/hops best-effort so the next
+            // activation starts from PE=0. Downstream writes are skipped:
+            // the device is already gone at teardown.
+            uint32_t zero = 0;
+            if (slot->hostPciePort && slot->hostPcieCapOff) {
+                (void)cfgWrite(0, kUSB4SpacePort, slot->hostPciePort,
+                               slot->hostPcieCapOff + USB4_ADP_PCIE_CS_0, 1, &zero, 150);
+            }
+            if (slot->hostPciePort) (void)deactivateHop(0, slot->hostPciePort, USB4_PCI_HOPID);
+            if (slot->lane0Port) (void)deactivateHop(0, slot->lane0Port, USB4_PCI_HOPID);
+            slot->adoptedTunnel = false;
+        }
         if (fProtocol.used || fDisplay.used) phoenixProtocolStop();
         setProperty("AMDActiveProtocols",uint64_t(0),8);
         slot->tunnelActive=false;
@@ -4400,7 +4414,71 @@ bool OpenUSB4::bringUpDownstreamPCIe(USB4PortSlot *slot) {
     uint16_t livePciVid = 0, livePciDid = 0;
     uint8_t  livePciRev = 0;
     bool hasLivePci = findLiveTRPChildPciId(slot, &livePciVid, &livePciDid, &livePciRev);
-    if (fPhoenix && (hasLivePci || trpHasPciChildren(slot) || (preHostPcieCs0 & USB4_ADP_PCIE_CS_0_PE))) return false;
+    if (fPhoenix && (hasLivePci || trpHasPciChildren(slot) || (preHostPcieCs0 & USB4_ADP_PCIE_CS_0_PE))) {
+        // Firmware/BIOS already established the PCIe tunnel before we ran
+        // (cold boot with a pre-trained dock): a live PCI child sits behind
+        // GPxx. Programming adapters over it would fail the PE-bit checks,
+        // so adopt it read-only instead: read the downstream header/ports,
+        // publish the report node (otherwise System Information keeps
+        // showing "No device connected" for a working tunnel), and mark
+        // the slot. Partial state without a live child keeps the bail-out.
+        if (!hasLivePci || !slot->hostPciePort || !slot->hostPcieCapOff) return false;
+        uint32_t adpSw[7] = {0};
+        uint8_t adpUpPort = 0;
+        bool gotDs = false;
+        for (int attempt = 0; attempt < 5 && !gotDs; attempt++) {
+            gotDs = cfgRead(dsRoute, kUSB4SpaceSwitch, 0, 0, 1, &adpSw[0], 250, &adpUpPort);
+            if (!gotDs) IOSleep(100);
+        }
+        if (!gotDs || !adpUpPort) return false;
+        if (!cfgRead(dsRoute, kUSB4SpaceSwitch, 0, 0, 5, adpSw, 300)) return false;
+        (void)cfgRead(dsRoute, kUSB4SpaceSwitch, 0, 5, 2, &adpSw[5], 200);
+        uint16_t aVid = static_cast<uint16_t>(adpSw[0] & 0xffffU);
+        uint16_t aDid = static_cast<uint16_t>((adpSw[0] >> 16) & 0xffffU);
+        uint8_t aMaxPort = static_cast<uint8_t>((adpSw[1] >> 14) & 0x3fU);
+        uint8_t aVer = static_cast<uint8_t>((adpSw[4] >> 24) & 0xffU);
+        if (!aVid || aVid == 0xffffU || !aDid || aDid == 0xffffU || aVer < 0x10U || aVer > 0x20U) return false;
+        uint8_t dsLane0Cap = 0, dsLane1Cap = 0;
+        uint8_t limit = (aMaxPort > 24) ? 24 : aMaxPort;
+        for (uint8_t p = 1; p <= limit; p++) {
+            uint32_t ph[8] = {0};
+            if (!cfgRead(dsRoute, kUSB4SpacePort, p, 0, 8, ph, 150)) {
+                continue;
+            }
+            uint16_t pVid = static_cast<uint16_t>(ph[0] & 0xffffU);
+            uint16_t pDid = static_cast<uint16_t>((ph[0] >> 16) & 0xffffU);
+            uint8_t pCap = static_cast<uint8_t>(ph[1] & 0xffU);
+            uint32_t pType = ph[2] & 0xffffffU;
+            uint16_t inHop = static_cast<uint16_t>(ph[5] & 0x7ffU);
+            uint16_t outHop = static_cast<uint16_t>((ph[5] >> 11) & 0x7ffU);
+            char pCaps[96];
+            uint8_t laneCapOff = 0, adapCapOff = 0;
+            dumpCapList(dsRoute, kUSB4SpacePort, p, pCap, pCaps, sizeof(pCaps), &laneCapOff, &adapCapOff);
+            if (pType == kUSB4PortLane && laneCapOff != 0) {
+                if (p == adpUpPort) dsLane0Cap = laneCapOff;
+                else if (p == adpUpPort + 1) dsLane1Cap = laneCapOff;
+            }
+            char pKey[48];
+            char pVal[224];
+            snprintf(pKey, sizeof(pKey), "%s_P%02u", prefix, p);
+            snprintf(pVal, sizeof(pVal), "%s(0x%06x) vid=0x%04x did=0x%04x hops=%u/%u caps=[%s]",
+                     usb4PortTypeName(pType), pType, pVid, pDid, inHop, outHop, pCaps);
+            setProperty(pKey, pVal);
+        }
+        char aSummary[200];
+        snprintf(aSummary, sizeof(aSummary),
+                 "ADOPTED_PREBOOT route=0x%llx VID=0x%04x DID=0x%04x up=%u ver=0x%02x livePci=%04x:%04x",
+                 (unsigned long long)dsRoute, aVid, aDid, adpUpPort, aVer, livePciVid, livePciDid);
+        setProperty(pcieKey, aSummary);
+        setProperty("AMDActiveProtocols", uint64_t(1), 8);
+        slot->tunnelActive = true;
+        slot->adoptedTunnel = true;
+        setProperty("AMDPath", "adopted-preboot");
+        publishDownstreamTbNode(slot, dsRoute, aVid, aDid, livePciRev, aVer,
+                                adpUpPort, dsLane0Cap,
+                                static_cast<uint8_t>(adpUpPort + 1), dsLane1Cap);
+        return true;
+    }
 
     // Step 3.2: Discover downstream router upstream port & Switch Header (with retries)
     uint32_t dw0 = 0;
@@ -4647,6 +4725,7 @@ bool OpenUSB4::bringUpDownstreamPCIe(USB4PortSlot *slot) {
         }
         setProperty("AMDActiveProtocols",uint64_t(active),8);
         slot->tunnelActive=active!=0;
+        slot->adoptedTunnel=false;
         setProperty("AMDPath",active?"adapters-enabled":"no-compatible-path");
         if (active) publishDownstreamTbNode(slot,dsRoute,vid,did,rev,dsVer,dsUpPort,dsLane0Cap,dsLane1Port,dsLane1Cap);
         if (active&1) {IOSleep(100);phoenixCheckBridge(slot,true);}
