@@ -37,6 +37,24 @@ OpenUSB4 是面向 Intel 集成雷电 4 / USB4 控制器及独立 Intel Maple Ri
 - 该版本暴露了上述电源状态问题：启动后立即出现 `AMDState = "sleep"`、`IOPowerManagement.CurrentPowerState = 0`，IORegistry 中没有任何存活的 `IOThunderboltController` 实例。**更新（2026-12-28）：电源修复已在星耀 14（macOS 26.7.6，25G5511c）重启验证通过**——`IOThunderboltController` 报告节点在启动后存活，`system_profiler SPThunderboltDataType` 能显示已连接的 Titan Ridge（`8086:15ef`，40 Gb/s）。
 - **WD19TB 扩展坞已于 2026-12-28 冷启动实测通过（坞站已处于雷雳训练完成状态）：** PCIe 隧道建立，Titan Ridge xHCI 的 HS+SS 端口均枚举（`0bda:0487` SS 集线器 10 Gb/s、`0bda:0413` 与 RTL8153 `0bda:8153` 5 Gb/s、USB3 硬盘 5 Gb/s），坞站网卡以 `en5`（`USB 10/100/1000 LAN`，1000baseT active）出现。注意：此前一次从 USB-C 回退模式冷启动时 SS 集线器未枚举（只剩 USB 2.0）——SS 建立对时序/状态敏感，且在坞站预训练时用默认 HotPlug PCI 分类即可正常工作，因此 PCI 隧道分类不是 SS 的决定因素；`BridgePrep` 的 AMD SWUS 注入已实现但下一次启动的诊断验证仍待完成（见 `PHOENIX.md`）；拔线拆隧道的重连闩锁修复已实现，实机拔插循环验证仍待完成；USB3/DP 隧道、双机 XDomain 网络与睡眠唤醒仍未逐项完整验证。`PhoenixTest.cpp` 与 `check-p916f.py` 仍是离线/模拟检查。
 
+#### 截图（星耀 14 + WD19TB，2026-12-28）
+
+![雷雳/USB4：Titan Ridge 已连接，40 Gb/s](screenshots/r11-thunderbolt-titan-ridge.png)
+
+*系统信息 → 雷雳/USB4：Intel Titan Ridge Thunderbolt 3 Device 已连接，Up to 40 Gb/s（固件预置隧道由 Phoenix 后端收养并发布）。*
+
+![USB 设备树：坞站 SS 集线器 10 Gb/s，下游设备 5 Gb/s](screenshots/r11-usb-dock-tree.png)
+
+*系统信息 → USB：AppleUSBXHCITR 设备树——`0bda:0487` SS 集线器 10 Gb/s，下游 `0bda:0413` / 硬盘 / USB 网卡 5 Gb/s，USB 2.0 集线器 480 Mb/s。*
+
+![以太网：Realtek 8153 en5](screenshots/r11-ethernet-realtek8153-en5.png)
+
+*系统信息 → 以太网：Realtek USB 10/100/1000 LAN（`0bda:8153`，BSD 设备名 `en5`，USB 链路最高 5 Gb/s，驱动 `com.apple.DriverKit.AppleUserECM`）。*
+
+![网络设置：USB LAN 已连接](screenshots/r11-network-usb-lan-connected.png)
+
+*网络设置：USB 10/100/1000 LAN 已连接（雷雳网桥显示未连接属正常，无对端主机）。*
+
 ### 安全提示
 
 - 主动模式会写 PCIe 配置空间和 MMIO，并开启 bus mastering；测试时只连接可信设备。

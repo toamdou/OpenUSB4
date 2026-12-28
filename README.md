@@ -37,6 +37,24 @@ This fork adds an experimental AMD **Pink Sardine** USB4 host-router backend on 
 - That build exposed the power-state issue above: `AMDState = "sleep"` and `IOPowerManagement.CurrentPowerState = 0` appeared immediately after startup, and no `IOThunderboltController` instance remained in the IORegistry. **Update (2026-12-28): the power-state fix is reboot-verified on the Xingyao 14 (macOS 26.7.6, 25G5511c)** — the `IOThunderboltController` report nodes survive startup and `system_profiler SPThunderboltDataType` shows the attached Titan Ridge (`8086:15ef`) at 40 Gb/s.
 - **WD19TB dock verified on cold boot (2026-12-28, dock already Thunderbolt-trained):** PCIe tunnel up, Titan Ridge xHCI HS+SS enumerated (`0bda:0487` SS hub at 10 Gb/s, `0bda:0413` + RTL8153 `0bda:8153` at 5 Gb/s, USB3 disks at 5 Gb/s), and the dock Ethernet appears as `en5` (`USB 10/100/1000 LAN`, 1000baseT active). Caveats: on one earlier cold boot from USB-C fallback the SS hubs did not enumerate (HS-only) — SS bring-up is timing/state sensitive and works with the stock HotPlug PCI classification when the dock is pre-trained, so PCI tunnel classification is not the SS determinant; `BridgePrep` AMD SWUS injection is implemented but its next-boot diagnostic verification is still pending (see `PHOENIX.md`); the unplug-teardown replug-latch fix is implemented with live replug-cycle verification pending; USB3/DP tunnels, dual-host XDomain networking and sleep/wake remain not fully verified. `PhoenixTest.cpp` and `check-p916f.py` remain offline/mock checks.
 
+#### Screenshots (Xingyao 14 + WD19TB, 2026-12-28)
+
+![Thunderbolt/USB4: Titan Ridge connected at 40 Gb/s](screenshots/r11-thunderbolt-titan-ridge.png)
+
+*System Information → Thunderbolt/USB4: Intel Titan Ridge Thunderbolt 3 Device connected, Up to 40 Gb/s (firmware-established tunnel adopted and published by the Phoenix backend).*
+
+![USB tree: dock SS hub at 10 Gb/s, downstream devices at 5 Gb/s](screenshots/r11-usb-dock-tree.png)
+
+*System Information → USB: AppleUSBXHCITR tree — `0bda:0487` SS hub at 10 Gb/s, downstream `0bda:0413` / disks / USB LAN at 5 Gb/s, USB 2.0 hubs at 480 Mb/s.*
+
+![Ethernet: Realtek 8153 en5](screenshots/r11-ethernet-realtek8153-en5.png)
+
+*System Information → Ethernet: Realtek USB 10/100/1000 LAN (`0bda:8153`, BSD name `en5`, up to 5 Gb/s USB link, `com.apple.DriverKit.AppleUserECM`).*
+
+![Network settings: USB LAN connected](screenshots/r11-network-usb-lan-connected.png)
+
+*Network settings: USB 10/100/1000 LAN connected (Thunderbolt Bridge shows not connected — expected, no peer host).*
+
 ### Safety
 
 - Active mode writes PCIe configuration space and MMIO and enables bus mastering. Only connect trusted devices to the USB4 ports while testing.
