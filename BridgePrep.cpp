@@ -381,26 +381,31 @@ static void scanBusForMapleRidge(IORegistryEntry *acpiRoot, uint8_t bus,
     }
 }
 
-static bool amdPhoenixNhiPresent(uint8_t bus) {
+static bool amdPhoenixNhiPresent() {
     // Same identification as phoenix::match() in Phoenix.hpp, read from raw
-    // config space (no IOPCIDevice exists yet at BridgePrep time).
-    for (uint8_t fn = 5; fn <= 6; fn++) {
-        uint32_t vd = pciCfgRead32(bus, 0, fn, 0x00);
-        uint16_t vid = static_cast<uint16_t>(vd & 0xffffU);
-        uint16_t did = static_cast<uint16_t>((vd >> 16) & 0xffffU);
-        if (vid != kAmdPciVendorId) {
-            continue;
+    // config space (no IOPCIDevice exists yet at BridgePrep time). NHI0/NHI1
+    // sit behind the GP19 bridge on Phoenix (secondary bus 0xc3 on P916F),
+    // not on the host bus, so probe every bus for the dev0 fn5/fn6 pattern
+    // instead of only _BBN. Absent buses read back as all-ones and skip.
+    for (uint32_t bus = 0; bus < 256; bus++) {
+        for (uint8_t fn = 5; fn <= 6; fn++) {
+            uint32_t vd = pciCfgRead32(static_cast<uint8_t>(bus), 0, fn, 0x00);
+            uint16_t vid = static_cast<uint16_t>(vd & 0xffffU);
+            uint16_t did = static_cast<uint16_t>((vd >> 16) & 0xffffU);
+            if (vid != kAmdPciVendorId) {
+                continue;
+            }
+            if (!((did == kAmdNhiDidP1 && fn == 5) || (did == kAmdNhiDidP2 && fn == 6))) {
+                continue;
+            }
+            if ((pciCfgRead32(static_cast<uint8_t>(bus), 0, fn, 0x08) >> 8) != kAmdNhiClass) {
+                continue;
+            }
+            if (pciCfgRead32(static_cast<uint8_t>(bus), 0, fn, 0x2c) != kAmdNhiSubsystem) {
+                continue;
+            }
+            return true;
         }
-        if (!((did == kAmdNhiDidP1 && fn == 5) || (did == kAmdNhiDidP2 && fn == 6))) {
-            continue;
-        }
-        if ((pciCfgRead32(bus, 0, fn, 0x08) >> 8) != kAmdNhiClass) {
-            continue;
-        }
-        if (pciCfgRead32(bus, 0, fn, 0x2c) != kAmdNhiSubsystem) {
-            continue;
-        }
-        return true;
     }
     return false;
 }
@@ -553,7 +558,7 @@ IOService *OpenUSB4BridgePrep::probe(IOService *provider, SInt32 * /*score*/) {
     stats.lastXhciDsb = -1;
 
     scanBusForMapleRidge(provider, static_cast<uint8_t>(bbn), path, 0, visitedBus, &stats);
-    if (amdPhoenixNhiPresent(static_cast<uint8_t>(bbn))) {
+    if (amdPhoenixNhiPresent()) {
         scanBusForAmdUsb4(provider, static_cast<uint8_t>(bbn), &stats);
     }
 

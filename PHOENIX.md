@@ -14,7 +14,7 @@ R11 内置版不申请 USB4 控制权，不写 PCI 或 MMIO，不创建雷雳总
 
 主动版先用 PDF 作为 SOF，未取得主路由器头时才回退到零 SOF。只在路由器返回有效配置并发现物理端口后发布拓扑。单跳 PCIe 路径先检查四个 Hop、两端适配器和端口配置位，再逐项写入和回读。失败时逆序尝试恢复这七项，激活回滚无法确认恢复则暂停新隧道；拔线拆隧道时下游设备已离线、回滚写失败属预期，只记录诊断不暂停后续重连激活（`phoenixUndo(false)`），否则一次拔线会让 PCIe 隧道在重启前无法重连。测试覆盖这七项的 21 个读写故障位置。控制权协商、路由器配置和链路绑定不在该回滚范围内。`adapters-enabled` 只说明寄存器读回通过，仍需验证下游 PCI 设备和实际 I/O。只在隔离环境使用可信外设，当前没有设备级授权界面。
 
-`make amd-lab` 单独生成 `build/PhoenixLab/OpenUSB4.kext`，上一版 9533bec 已在 R11 上验证双主路由器启动、授权和枚举。与 Intel 版共用类名及 bundle ID，不可同时加载 Intel 版、Apple IOThunderboltFamily、XYNHI 或只读版。只有实验参数 `-xyusb4cm` 才能匹配。要求 D0、BAR0 长度 512 KiB、MSI 索引 1、能力值 3、所有环和中断掩码空闲及两级授权。自动模式未通过实机验证，保留可启动 EFI。
+`make amd-lab` 单独生成 `build/PhoenixLab/OpenUSB4.kext`，上一版 9533bec 已在 R11 上验证双主路由器启动、授权和枚举。与 Intel 版共用类名及 bundle ID，不可同时加载 Intel 版、Apple IOThunderboltFamily、XYNHI 或只读版。只有实验参数 `-xyusb4cm` 才能匹配。要求 D0、BAR0 长度 512 KiB、MSI 索引 1、能力值 3、所有环和中断掩码空闲及两级授权。自动模式已于 2026-12-28 在 R11 冷启动实测通过 PCIe 隧道与坞站 USB/网卡枚举（见文末实测状态）；USB3/DP 隧道与双机网络仍未实机验证，保留可启动 EFI。
 
 `xyusb4p1`、`xyusb4p2` 可分别选择固件端口模式，覆盖全局开关。0 仅管理主路由器，1 PCIe，2 USB3，3 DP，4 雷雳网络，5 自动模式。全局开关依次为 `-xyusb4pcie`、`-xyusb4usb3`、`-xyusb4dp` 和 `-xyusb4net`，默认关闭。`-openusb4_nonet` 始终禁止网络。`-xyusb4cm xyusb4p1=5 xyusb4p2=5` 允许双口创建网络接口。主机对端走 XDomain，单跳设备按能力尝试 USB3、DP 和 PCIe。启用 PCIe 会允许外设发起 DMA，只连接可信设备。
 
@@ -29,4 +29,13 @@ R11 内置版不申请 USB4 控制权，不写 PCI 或 MMIO，不创建雷雳总
 
 ## R11 报告节点电源修复
 
-旧版主动路径在 `startPhoenix()` 中注册电源驱动后没有显式请求保持上电，IOPM 随即进入状态 0 并调用 `setPowerState(0)` → `phoenixRelease()`，把 `publishHostTbTopology()` 刚创建的 `IOThunderboltController`、`IOThunderboltSwitchUSB4` 和 `IOThunderboltPort` 节点拆掉，同时还残留 `Stage6_TBReport = "published"`；因此「系统信息 → 雷雳/USB4」显示 `No hardware was found`。本分支在 `registerPowerDriver()` 后调用 `changePowerStateToPriv(1)`，并让 `teardownHostTbTopology()` 清除 `Stage6_TBReport`。新 kext 已编译并写入 EFI，但截至本分支发布时尚未重启验证；外接设备、真实隧道、热插拔、睡眠唤醒和双机网络仍未实测。
+旧版主动路径在 `startPhoenix()` 中注册电源驱动后没有显式请求保持上电，IOPM 随即进入状态 0 并调用 `setPowerState(0)` → `phoenixRelease()`，把 `publishHostTbTopology()` 刚创建的 `IOThunderboltController`、`IOThunderboltSwitchUSB4` 和 `IOThunderboltPort` 节点拆掉，同时还残留 `Stage6_TBReport = "published"`；因此「系统信息 → 雷雳/USB4」显示 `No hardware was found`。本分支在 `registerPowerDriver()` 后调用 `changePowerStateToPriv(1)`，并让 `teardownHostTbTopology()` 清除 `Stage6_TBReport`。该修复已于 2026-12-28 在 R11 重启验证：报告节点在启动后存活，`system_profiler SPThunderboltDataType` 显示 Titan Ridge 40 Gb/s；WD19TB 坞站 PCIe 隧道、USB2/USB3 设备与千兆网卡同次启动实测正常（详见文末）。热插拔循环、睡眠唤醒与双机网络仍待逐项验证。
+
+## R11 实机验证状态（2026-12-28，macOS 26.7.6 25G5511c）
+
+- 报告节点电源修复：重启验证通过，`IOThunderboltController` 存活，系统信息可见 Titan Ridge（`8086:15ef`，40 Gb/s）。
+- WD19TB 冷启动（坞站已处于雷雳训练完成状态）：PCIe 隧道建立，TR xHCI HS+SS 均枚举——`0bda:0487` 10 Gb/s、`0bda:0413` 与 RTL8153（`0bda:8153`）5 Gb/s、TOSHIBA/Seagate 外置盘 5 Gb/s；RTL8153 以 `en5`（`USB 10/100/1000 LAN`）1000baseT active 并取得 DHCP 地址。
+- SS 时序注意：另一次从 USB-C 回退模式冷启动时出现 SS 集线器未枚举（仅 USB 2.0）。SS 建立对坞站/TR 芯片模式切换时序敏感，与 PCI 分类无关（预训练冷启动时默认 HotPlug 分类下 SS 正常）。
+- 拔线闩锁修复：拆隧道回滚写失败不再关停后续隧道（`phoenixUndo(false)`）；修复前实测一次拔线后热重连无法重建隧道、仅剩 USB-C 回退。修复后的实机拔插循环仍待验证。
+- BridgePrep AMD SWUS 注入：已实现（NHI 全总线扫描门控已修正，NHI 实际位于 GP19 之后而非 bus 0）；2026-12-28 启动诊断为 `amd_found=0`（旧门控只扫 bus 0），修正后构建的下一次启动诊断仍待验证。当前 P916F 上 GP12 仍为默认 HotPlug 分类，不影响上述实测结果。
+- 未验证：USB3 隧道、DP 隧道出画、双机 XDomain/TBIP 传输、睡眠唤醒完整循环。
