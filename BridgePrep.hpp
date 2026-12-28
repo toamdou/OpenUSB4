@@ -8,7 +8,10 @@
 // "PCI-Thunderbolt" in IODeviceTree (gIODTPlane), injects "PCI-Thunderbolt"
 // on UPSB and "PCIHotplugCapable" = 0 on the internal xHCI DSB so macOS
 // IOPCIConfigurator enables native PCIe hot-plug and Bus/MMIO reservation
-// without requiring a board-specific ACPI SSDT.
+// without requiring a board-specific ACPI SSDT. On AMD Phoenix the same
+// property is injected on SWUS (Titan Ridge upstream port behind the
+// 1022:14ef root port) when a Phoenix NHI is present, so GPxx classifies
+// as TunnelRootParent exactly like Intel RP -> UPSB.
 
 #ifndef OPENUSB4_BRIDGE_PREP_HPP
 #define OPENUSB4_BRIDGE_PREP_HPP

@@ -14,6 +14,8 @@ if sys.argv[2:] == ['lab']:
     source=plistlib.loads(Path('Info.plist').read_bytes())
     entry=info['IOKitPersonalities'][name]
     entry.update(IOClass='OpenUSB4',CFBundleIdentifier=source['CFBundleIdentifier'])
+    bridge=source['IOKitPersonalities'].get('OpenUSB4BridgePrep')
     source['IOKitPersonalities']={'PhoenixLab':entry}
+    if bridge: source['IOKitPersonalities']['OpenUSB4BridgePrep']=bridge
     info=source
 Path(sys.argv[1]).write_bytes(plistlib.dumps(info))

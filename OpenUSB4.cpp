@@ -3344,13 +3344,21 @@ void OpenUSB4::phoenixProtocolStop() {
     bool ok=fDisplay.stop(io);
     if (!fProtocol.stop(io)) ok=false;
     setProperty("AMDProtocolCleanup",ok?"acknowledged":"incomplete");
-    if (!ok) fPhoenixDP=fPhoenixUSB=false;
+    // No latch: stop() always resets its log state and start() re-reads live
+    // adapter registers, so write failures to a departing downstream device
+    // during unplug teardown must not disable future tunnels until reboot.
 }
 
-void OpenUSB4::phoenixUndo() {
+void OpenUSB4::phoenixUndo(bool pauseOnFailure) {
     bool ok=fPath.restore([this](auto... args){return phoenixPathIO(args...);});
     setProperty("AMDPathCleanup",ok ? "writes-acknowledged" : "incomplete");
-    if (!ok) fPhoenixTunnel=false;
+    // Only an activation rollback against a live device pauses new tunnels.
+    // On unplug teardown the downstream device is already gone, so restore
+    // write failures are expected; restore() consumes every entry either
+    // way and activate() re-reads live state before writing, so latching
+    // fPhoenixTunnel=false here would break every later replug until the
+    // next reboot/wake re-runs startPhoenix().
+    if (!ok && pauseOnFailure) fPhoenixTunnel=false;
 }
 
 void OpenUSB4::phoenixCheckBridge(USB4PortSlot *slot,bool rescan) {
@@ -3378,7 +3386,7 @@ void OpenUSB4::tearDownDownstreamPCIe(USB4PortSlot *slot) {
         return;
     }
     if (fPhoenix) {
-        if (fPath.written) phoenixUndo();
+        if (fPath.written) phoenixUndo(false);
         if (fProtocol.used || fDisplay.used) phoenixProtocolStop();
         setProperty("AMDActiveProtocols",uint64_t(0),8);
         slot->tunnelActive=false;
@@ -4631,7 +4639,7 @@ bool OpenUSB4::bringUpDownstreamPCIe(USB4PortSlot *slot) {
             if (fPath.activate([this](auto... args){return phoenixPathIO(args...);},slot->lane0Port,
                 slot->hostPciePort,slot->hostPcieCapOff,slot->usb4CapOff,dsUpPort,dsPcieUpPort,
                 dsPcieCapOff,host,dev,active!=0)) active|=1;
-            else if (fPath.written) phoenixUndo();
+            else if (fPath.written) phoenixUndo(true);
         }
         if (!clean) {
             fPhoenixUSB=fPhoenixDP=fPhoenixTunnel=false;

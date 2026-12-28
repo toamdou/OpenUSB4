@@ -1,5 +1,6 @@
 // BridgePrep.cpp - Pre-IOPCIConfigurator DeviceTree preparation for discrete
-// Intel Maple Ridge (JHL8540 / JHL8340) controllers.
+// Intel Maple Ridge (JHL8540 / JHL8340) controllers and AMD Phoenix USB4
+// root ports (1022:14ef GPxx -> SWUS, mirroring the Intel RP -> UPSB shape).
 
 #include "BridgePrep.hpp"
 #include "USB4Regs.hpp"
@@ -25,6 +26,17 @@ constexpr uint16_t kMapleRidge2CBridgeDid = 0x1133U;
 constexpr uint16_t kMapleRidge4CXhciDid   = 0x1138U;
 constexpr uint16_t kMapleRidge2CXhciDid   = 0x1135U;
 
+// AMD Phoenix USB4: NHI functions (1022:1668 fn5 / 1022:1669 fn6) and their
+// 1022:14ef PCIe root ports. SWUS (Titan Ridge upstream switch port, dev 0
+// behind the root port) is the UPSB analog and receives PCI-Thunderbolt.
+constexpr uint16_t kAmdPciVendorId       = 0x1022U;
+constexpr uint16_t kAmdUsb4BridgeDid    = 0x14efU;
+constexpr uint16_t kAmdNhiDidP1         = 0x1668U;
+constexpr uint16_t kAmdNhiDidP2         = 0x1669U;
+constexpr uint32_t kAmdNhiSubsystem     = 0xe0051d05U;
+constexpr uint32_t kAmdNhiClass         = 0x0c0340U;
+constexpr uint32_t kPciBridgeClassCode  = 0x060400U;
+
 constexpr uint8_t  kMaxBridgeDepth        = 5U;
 
 struct PciHop {
@@ -40,6 +52,11 @@ struct BridgePrepStats {
     uint8_t  lastRpFn;
     uint16_t lastUpsbDid;
     int8_t   lastXhciDsb;
+    uint32_t foundAmd;
+    uint32_t injectedAmd;
+    uint32_t skippedAmdExisting;
+    uint8_t  lastAmdRpDev;
+    uint8_t  lastAmdRpFn;
 };
 
 static inline uint32_t pciCfgRead32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg) {
@@ -364,6 +381,129 @@ static void scanBusForMapleRidge(IORegistryEntry *acpiRoot, uint8_t bus,
     }
 }
 
+static bool amdPhoenixNhiPresent(uint8_t bus) {
+    // Same identification as phoenix::match() in Phoenix.hpp, read from raw
+    // config space (no IOPCIDevice exists yet at BridgePrep time).
+    for (uint8_t fn = 5; fn <= 6; fn++) {
+        uint32_t vd = pciCfgRead32(bus, 0, fn, 0x00);
+        uint16_t vid = static_cast<uint16_t>(vd & 0xffffU);
+        uint16_t did = static_cast<uint16_t>((vd >> 16) & 0xffffU);
+        if (vid != kAmdPciVendorId) {
+            continue;
+        }
+        if (!((did == kAmdNhiDidP1 && fn == 5) || (did == kAmdNhiDidP2 && fn == 6))) {
+            continue;
+        }
+        if ((pciCfgRead32(bus, 0, fn, 0x08) >> 8) != kAmdNhiClass) {
+            continue;
+        }
+        if (pciCfgRead32(bus, 0, fn, 0x2c) != kAmdNhiSubsystem) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+static void injectAmdSwusDT(IORegistryEntry *acpiRoot, uint8_t rpDev, uint8_t rpFn,
+                            BridgePrepStats *stats) {
+    if (!acpiRoot || !stats) {
+        return;
+    }
+
+    IORegistryEntry *rp = findDTChildByDevFn(acpiRoot, rpDev, rpFn);
+    if (!rp) {
+        char nameBuf[16];
+        snprintf(nameBuf, sizeof(nameBuf), "GP%02X", rpDev);
+        rp = createDTChild(acpiRoot, nameBuf, rpDev, rpFn);
+        if (!rp) {
+            return;
+        }
+    }
+
+    stats->foundAmd++;
+    stats->lastAmdRpDev = rpDev;
+    stats->lastAmdRpFn  = rpFn;
+
+    // BIOS or a user SSDT already supplying "PCI-Thunderbolt" anywhere under
+    // this root port wins; leave it completely untouched.
+    if (OSObject *existing = rp->copyProperty("PCI-Thunderbolt", gIODTPlane,
+                                               kIORegistryIterateRecursively)) {
+        existing->release();
+        stats->skippedAmdExisting++;
+        IOLog("OpenUSB4BridgePrep: GP(%02x.%u) already has PCI-Thunderbolt in DT, skipping\n",
+              rpDev, rpFn);
+        return;
+    }
+
+    // SWUS is the Titan Ridge upstream switch port at (0,0) behind the root
+    // port (per SSDT24 on P916F; created here when ACPI provides no DT
+    // entry). Marking it makes IOPCIConfigurator classify GPxx as
+    // TunnelRootParent and SWUS as TunnelRoot, exactly like Intel
+    // RP -> UPSB, so the xHCI DSB behind SWUS becomes static instead of
+    // inheriting ordinary hot-plug classification.
+    IORegistryEntry *swus = findDTChildByDevFn(rp, 0, 0);
+    if (!swus) {
+        swus = createDTChild(rp, "SWUS", 0, 0);
+        if (!swus) {
+            return;
+        }
+    }
+
+    if (OSNumber *one = OSNumber::withNumber(1ULL, 32)) {
+        swus->setProperty("PCI-Thunderbolt", one);
+        one->release();
+    }
+    if (!swus->getProperty("built-in")) {
+        uint8_t zeroByte = 0;
+        if (OSData *bi = OSData::withBytes(&zeroByte, 1)) {
+            swus->setProperty("built-in", bi);
+            bi->release();
+        }
+    }
+
+    stats->injectedAmd++;
+    IOLog("OpenUSB4BridgePrep: injected PCI-Thunderbolt for AMD Phoenix SWUS "
+          "under GP(%02x.%u)\n",
+          rpDev, rpFn);
+}
+
+static void scanBusForAmdUsb4(IORegistryEntry *acpiRoot, uint8_t bus,
+                              BridgePrepStats *stats) {
+    // The Titan Ridge device behind GPxx only appears after OpenUSB4
+    // activates the PCIe tunnel, so SWUS cannot be probed via config space
+    // here. Detect the always-present 1022:14ef root port and work purely
+    // from the DT/ACPI shape instead.
+    for (uint8_t dev = 0; dev < 32; dev++) {
+        uint32_t vd0 = pciCfgRead32(bus, dev, 0, 0x00);
+        if ((vd0 & 0xffffU) == 0xffffU) {
+            continue;
+        }
+        uint8_t hdr0 = pciCfgRead8(bus, dev, 0, 0x0e);
+        uint8_t maxFn = (hdr0 & 0x80U) ? 8U : 1U;
+
+        for (uint8_t fn = 0; fn < maxFn; fn++) {
+            uint32_t vd = (fn == 0) ? vd0 : pciCfgRead32(bus, dev, fn, 0x00);
+            uint16_t vid = static_cast<uint16_t>(vd & 0xffffU);
+            uint16_t did = static_cast<uint16_t>((vd >> 16) & 0xffffU);
+            if (vid != kAmdPciVendorId || did != kAmdUsb4BridgeDid) {
+                continue;
+            }
+            uint8_t hdr = (fn == 0) ? hdr0 : pciCfgRead8(bus, dev, fn, 0x0e);
+            if ((hdr & 0x7fU) != 0x01U) { // Type 1 PCI-to-PCI bridge only
+                continue;
+            }
+            if ((pciCfgRead32(bus, dev, fn, 0x08) >> 8) != kPciBridgeClassCode) {
+                continue;
+            }
+            if (findPciePortType(bus, dev, fn) != 0x4U) { // PCIe Root Port
+                continue;
+            }
+            injectAmdSwusDT(acpiRoot, dev, fn, stats);
+        }
+    }
+}
+
 } // namespace
 
 IOService *OpenUSB4BridgePrep::probe(IOService *provider, SInt32 * /*score*/) {
@@ -413,17 +553,22 @@ IOService *OpenUSB4BridgePrep::probe(IOService *provider, SInt32 * /*score*/) {
     stats.lastXhciDsb = -1;
 
     scanBusForMapleRidge(provider, static_cast<uint8_t>(bbn), path, 0, visitedBus, &stats);
+    if (amdPhoenixNhiPresent(static_cast<uint8_t>(bbn))) {
+        scanBusForAmdUsb4(provider, static_cast<uint8_t>(bbn), &stats);
+    }
 
-    char diag[160];
-    if (stats.foundMapleRidge == 0) {
+    char diag[224];
+    if (stats.foundMapleRidge == 0 && stats.foundAmd == 0) {
         snprintf(diag, sizeof(diag), "ok_no_maple_ridge (pre_pci=1 bbn=%u)",
                  static_cast<unsigned>(bbn));
     } else {
         snprintf(diag, sizeof(diag),
-                 "found=%u injected=%u skipped_existing=%u last_rp=%02x.%u upsb=0x%04x xhci_dsb=%d (pre_pci=1)",
+                 "found=%u injected=%u skipped_existing=%u last_rp=%02x.%u upsb=0x%04x xhci_dsb=%d amd_found=%u amd_injected=%u amd_skipped=%u last_gp=%02x.%u (pre_pci=1)",
                  stats.foundMapleRidge, stats.injected, stats.skippedExisting,
                  stats.lastRpDev, stats.lastRpFn, stats.lastUpsbDid,
-                 static_cast<int>(stats.lastXhciDsb));
+                 static_cast<int>(stats.lastXhciDsb),
+                 stats.foundAmd, stats.injectedAmd, stats.skippedAmdExisting,
+                 stats.lastAmdRpDev, stats.lastAmdRpFn);
     }
     provider->setProperty("OpenUSB4_BridgePrep", diag);
 

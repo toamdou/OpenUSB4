@@ -120,7 +120,7 @@ private:
     bool fPhoenixPM = false;
     phoenix::Path fPath = {};
     bool phoenixPathIO(bool write,const phoenix::Path::Entry &e,unsigned i,uint32_t *words);
-    void phoenixUndo();
+    void phoenixUndo(bool pauseOnFailure);
     void phoenixCheckBridge(USB4PortSlot *slot,bool rescan);
     IODMACommand *fPhoenixMaps[4] = {};
     IODMACommand *fPhoenixNetMaps[4] = {};
