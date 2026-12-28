@@ -6,6 +6,8 @@
 
 <p align="center"><a href="README_CN.md">简体中文</a></p>
 
+> **Fork notice — AMD Pink Sardine (Radeon 780M) experiment.** This fork keeps the upstream Intel driver intact and adds an experimental AMD `1022:1668` / `1022:1669` path for the Xingyao 14 (Radeon 780M) platform. See [Fork changes](#fork-changes-amd-pink-sardine--radeon-780m) below and [PHOENIX.md](PHOENIX.md) (Chinese) for the full notes and safety warnings.
+
 If it works for you, a ⭐ on [GitHub](https://github.com/yuanshuai2017/OpenUSB4) helps other Intel users find it.
 
 ---
@@ -13,6 +15,31 @@ If it works for you, a ⭐ on [GitHub](https://github.com/yuanshuai2017/OpenUSB4
 OpenUSB4 is a native macOS Software Connection Manager (SW CM) and Firmware ICM kernel driver for Intel integrated Thunderbolt 4 / USB4 controllers and discrete Intel Maple Ridge (`JHL8540` / `JHL8340`) &amp; Alpine Ridge C (`JHL6340` / `JHL6540`) controllers. On integrated platforms and discrete Maple Ridge no DSDT or `SSDT-XOSI` edits are required — it negotiates ACPI `_PS0`/`_OSC`, establishes 40 Gb/s dual-lane PCIe tunnels, publishes native System Information topology (including read-only USB4 DROM vendor/model details), and registers macOS's built-in Thunderbolt Bridge (`bridge0`).
 
 **Intel NUC8 (Alpine Ridge C TB3 ICM)**: the onboard controller is power-gated when no cable is attached, so it needs a small set of OpenCore ACPI patches to force power and run the OEM `OSUP` handshake before PCI enumeration. See [Models/NUC8/README.md](Models/NUC8/README.md) (English) / [Models/NUC8/README_CN.md](Models/NUC8/README_CN.md) (中文) for the complete, verified setup.
+
+## Fork changes: AMD Pink Sardine / Radeon 780M
+
+This fork adds an experimental AMD **Pink Sardine** USB4 host-router backend on top of upstream v0.12.0 (`f038d2f`). It targets the Xingyao 14 (Radeon 780M) machine with two AMD NHIs (`1022:1668` NHI0 at `00:00.5`, `1022:1669` NHI1 at `00:00.6`) and two identical `1022:14ef` PCIe bridges (`00:03.1` / `00:04.1`). Intel platforms continue to use the upstream code path.
+
+### What changed
+
+- **Platform matching** (`USB4Regs.hpp`, `OpenUSB4.cpp`): added AMD vendor `0x1022`, flag `kUSB4PlatPhoenix`, NHI table entries for `1022:1668` / `1022:1669`, and AMD vendor-name reporting (`TBReportNodes.cpp`). AMD probing is gated by `-xyusb4cm` and requires `_SUB = 1d05:e005`, PCI class `0c0340`, and the expected function/device location. AMD entries are excluded from the Intel host-router name lookup.
+- **Read-only probe target** (`Phoenix.cpp`, `Phoenix.hpp`, `OpenUSB4_info.c`, `amd_plist.py`, `Makefile`): `make amd` builds `local.xingyao.OpenUSB4AMD` 0.2.0. This target only reads controller capabilities and power state (it does not write PCI/MMIO or create a Thunderbolt bus). `make test-amd` runs the offline mock tests in `PhoenixTest.cpp`.
+- **Active Phoenix backend** (`OpenUSB4.cpp`, `OpenUSB4.hpp`, `PhoenixProtocol.hpp`, `XDomain.cpp`): under `-xyusb4cm`, each NHI validates that it is safe to take ownership (`REG_CAPS = 3`, all TX/RX rings idle, MSI index 1, PM D0, 512 KiB BAR0), negotiates the platform and USB4 `_OSC` through ACPI (`U4PC = 15`), maps control/TBIP rings through `IODMACommand`, locates the paired `1022:14ef` bridge (`GP11` / `GP12`), enumerates the host router, and publishes native topology. Per-port arguments `xyusb4p1=0..5` and `xyusb4p2=0..5` choose host-only, PCIe, USB3, DisplayPort, network, or automatic mode (`5`). The single-hop path code programs PCIe Hop entries and port state with readback and reverse rollback on failure, starts/stops USB3 and DP adapter protocols, and wires ThunderboltIP/XDomain with Phoenix-specific UUID, MAC, route filtering, MSI clear registers and 40 Gb/s link-capacity reporting.
+- **System Information / power-state fix** (`OpenUSB4.cpp`): `publishHostTbTopology()` creates the `IOThunderboltController` → `IOThunderboltLocalNode` and `IOThunderboltSwitchUSB4` → `IOThunderboltPort` report nodes. `startPhoenix()` now calls `changePowerStateToPriv(1)` after `registerPowerDriver()`. Without this request IOPM immediately evaluates state 0 and calls `setPowerState(0)`, which runs `phoenixRelease()` and tears the new report nodes down while leaving `Stage6_TBReport = "published"` behind; `system_profiler SPThunderboltDataType` then reports `No hardware was found`. `teardownHostTbTopology()` now also removes `Stage6_TBReport`.
+- **Sleep/wake and teardown hooks** (`OpenUSB4.cpp`, `XDomain.cpp`): added the Phoenix-specific `setPowerState` / `stop` / `phoenixRelease` path, adapter/protocol cleanup, rollback markers (`AMDPathCleanup`, `AMDProtocolCleanup`), bridge link/window diagnostics, and a guard that prevents XDomain/TBIP packets from running while a PCIe/USB3/DP path is active or the driver is sleeping.
+- **Diagnostics and docs**: added `collect-amd.py` (USB4-only IORegistry/PCI summary), `check-p916f.py` (offline cross-check of IORegistry capture against SSDT24/SSDT27), `p916f-read.c` (read-only user-space inventory tool for this machine's fixed BDF/BAR layout), `PHOENIX.md`, and `make amd-lab` which packages the active kext as `build/PhoenixLab/OpenUSB4.kext` with the `PhoenixLab` personality (bundle ID remains `io.github.yuanshuai2017.OpenUSB4`).
+
+### Verification status
+
+- On the real Xingyao 14 running the previously installed `OpenUSB4` 0.12.0 build with `-xyusb4cm xyusb4p1=5 xyusb4p2=5`: both AMD NHIs matched and bound, host routers enumerated, `TBNetController` started (`en3` / `en4`), and `Stage7_NetController = "started"` was reported.
+- That build exposed the power-state issue above: `AMDState = "sleep"` and `IOPowerManagement.CurrentPowerState = 0` appeared immediately after startup, and no `IOThunderboltController` instance remained in the IORegistry. The power-state fix in this fork has been compiled and written to EFI, but **a reboot and the `ioreg -p IOService -c IOThunderboltController -r -l` / `system_profiler SPThunderboltDataType` check are still pending**.
+- **No external USB4/Thunderbolt device, dock, display or second host has been tested yet.** Actual PCIe/USB3/DP tunnels, XDomain/TBIP networking, hot-plug and sleep/wake remain experimental. `PhoenixTest.cpp` and `check-p916f.py` are offline/mock checks, not hardware validation.
+
+### Safety
+
+- Active mode writes PCIe configuration space and MMIO and enables bus mastering. Only connect trusted devices to the USB4 ports while testing.
+- This path is intended for the R11 lab machine and requires the matching SSDT/ACPI setup (`U4PC`, SSDT24/SSDT27 port declarations) and `-xyusb4cm`. Do not use `p916f-read.c` on another machine without adapting its fixed addresses.
+- Do not load `OpenUSB4.kext` together with `OpenUSB4AMD.kext`, Apple's `IOThunderboltFamily.kext` / `AppleThunderboltNHI`, or any legacy NHI driver. Keep a bootable OpenCore backup and be ready to remove `-xyusb4cm` or roll back the kext.
 
 ## What works
 
@@ -97,9 +124,12 @@ Not supported yet: **10th Gen Ice Lake** (`8a17`/`8a0d`, excluded because Apple'
 | Argument | Effect |
 | --- | --- |
 | `-openusb4_off` | Completely skips loading OpenUSB4 (emergency kill switch; legacy `-lnlusb4_off` also works). |
-| `-openusb4_nonet` | Disables the Thunderbolt Bridge (`bridge0`) virtual Ethernet device while keeping USB4 PCIe tunneling. |
+| `-openusb4_nonet` | Disables the Thunderbolt Bridge / network controller (also applies to the AMD automatic mode) while keeping other USB4 functions. |
 | `-openusb4_noe2e` | Disables NHI hardware E2E flow control (`TBNET_E2E`) on the ThunderboltIP RX ring (enabled by default). |
 | `-openusb4_nobridge` | Disables the pre-`IOPCIConfigurator` automatic `PCI-Thunderbolt` DeviceTree injection for discrete Maple Ridge controllers. |
+| `-xyusb4cm` | **AMD fork only.** Enables the experimental active Phoenix backend; without it the AMD NHIs do not match. |
+| `xyusb4p1=0..5`, `xyusb4p2=0..5` | **AMD fork only.** Per-port mode: `0` host-router only, `1` PCIe, `2` USB3, `3` DisplayPort, `4` network, `5` automatic. |
+| `-xyusb4pcie`, `-xyusb4usb3`, `-xyusb4dp`, `-xyusb4net` | **AMD fork only.** Global protocol enable fallback when no per-port mode is given. |
 
 ## Known notes
 
@@ -127,6 +157,16 @@ make clean && make
 ```
 
 The built kext is placed at `build/OpenUSB4.kext`. To add a new Intel integrated controller, add its PCI ID to `Info.plist` (`IOPCIMatch`) and one row to `kUSB4PlatformTable` in [USB4Regs.hpp](USB4Regs.hpp).
+
+### AMD / Phoenix targets (this fork)
+
+```sh
+make clean && make amd-lab   # active AMD kext -> build/PhoenixLab/OpenUSB4.kext (requires -xyusb4cm)
+make test-amd                # read-only OpenUSB4AMD.kext + offline Phoenix tests
+make amd                     # read-only probe kext -> build/OpenUSB4AMD.kext (no control ownership)
+```
+
+The default `make` target still builds the upstream Intel kext and does not match AMD NHIs. `make amd-lab` uses the `PhoenixLab` personality matching `1022:1668` / `1022:1669`; see [PHOENIX.md](PHOENIX.md) for the platform prerequisites, register prerequisites and experimental-mode warnings.
 
 ## Credits
 

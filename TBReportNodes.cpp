@@ -130,6 +130,7 @@ void tbSetSwitchProperties(IOThunderboltSwitch *swNode,
 }
 
 const char *tbLookupVendorName(uint16_t vid) {
+    if (vid==0x1022) return "AMD";
     switch (vid) {
         case 0x8086:
         case 0x8087: return "Intel";

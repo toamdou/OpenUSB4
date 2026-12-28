@@ -10,6 +10,8 @@
 // Note: 10th Gen Ice Lake (8a17/8a0d) is intentionally excluded because Apple's native
 // IOThunderboltFamily.kext already supports those controllers.
 #define USB4_PCI_VENDOR_INTEL       0x8086
+#define USB4_PCI_VENDOR_AMD         0x1022
+#define kUSB4PlatPhoenix            (1U << 1)
 #define kUSB4PlatDiscrete           (1U << 0) // Discrete controller (no ICL VS_CAP_* / TDM0)
 
 // ICM firmware message/power-management generation (Linux icm_probe()/pci.c):
@@ -34,6 +36,9 @@ struct USB4PlatformEntry {
 };
 
 static constexpr USB4PlatformEntry kUSB4PlatformTable[] = {
+    // Identical 14ef bridge IDs cannot establish a physical port mapping.
+    { USB4_PCI_VENDOR_AMD, 0x1668, 0, 0, 0, kUSB4PlatPhoenix, 0xff, "AMD Pink Sardine USB4 NHI0" },
+    { USB4_PCI_VENDOR_AMD, 0x1669, 0, 0, 0, kUSB4PlatPhoenix, 0xff, "AMD Pink Sardine USB4 NHI1" },
     // Discrete Intel Alpine Ridge C Thunderbolt 3 ICM (JHL6340 2C / JHL6540 4C, e.g. Intel NUC8)
     { USB4_PCI_VENDOR_INTEL, 0x15d9, 0x15da, 0x15da, 0x15da, kUSB4PlatDiscrete, kUSB4IcmOpsAlpineRidge,
       "Intel Alpine Ridge C 2C Thunderbolt 3 Host Router" },
@@ -88,6 +93,7 @@ static inline const char *usb4LookupHostRouterName(uint16_t vendorId, uint16_t s
         return nullptr;
     }
     for (size_t i = 0; i < sizeof(kUSB4PlatformTable) / sizeof(kUSB4PlatformTable[0]); i++) {
+        if (kUSB4PlatformTable[i].vendorId != USB4_PCI_VENDOR_INTEL) continue;
         if ((kUSB4PlatformTable[i].hrSwitchDid != 0 && kUSB4PlatformTable[i].hrSwitchDid == switchDid) ||
             kUSB4PlatformTable[i].nhiDid == switchDid) {
             return kUSB4PlatformTable[i].modelName;

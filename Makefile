@@ -29,13 +29,40 @@ LDFLAGS := \
 
 all: $(BIN)
 
+AMD := build/OpenUSB4AMD.kext
+.PHONY: amd test-amd
+amd: $(AMD)/Contents/MacOS/OpenUSB4AMD
+
+$(AMD)/Contents/MacOS/OpenUSB4AMD: Phoenix.cpp Phoenix.hpp USB4Regs.hpp OpenUSB4_info.c Info.plist amd_plist.py Makefile | build
+	mkdir -p $(AMD)/Contents/MacOS
+	python3 amd_plist.py $(AMD)/Contents/Info.plist
+	clang++ $(CXXFLAGS) -c Phoenix.cpp -o build/Phoenix.o
+	clang $(CFLAGS) -DPHOENIX_ONLY -c OpenUSB4_info.c -o build/AMD_info.o
+	clang++ $(LDFLAGS) build/Phoenix.o build/AMD_info.o -o $@
+	codesign --force -s - $(AMD)
+
+test-amd: amd
+	clang++ -std=c++17 -Wall -Wextra -Werror PhoenixTest.cpp -o build/PhoenixTest
+	build/PhoenixTest
+	plutil -lint $(AMD)/Contents/Info.plist
+	codesign --verify --strict $(AMD)
+	file $(AMD)/Contents/MacOS/OpenUSB4AMD
+
 build:
 	mkdir -p build
 
-build/OpenUSB4.o: OpenUSB4.cpp OpenUSB4.hpp USB4Regs.hpp TBReportNodes.hpp TBNetwork.hpp | build
+.PHONY: amd-lab
+amd-lab: $(BIN)
+	mkdir -p build/PhoenixLab/OpenUSB4.kext/Contents/MacOS
+	cp $(BIN) build/PhoenixLab/OpenUSB4.kext/Contents/MacOS/
+	python3 amd_plist.py build/PhoenixLab/OpenUSB4.kext/Contents/Info.plist lab
+	codesign --force -s - build/PhoenixLab/OpenUSB4.kext
+	codesign --verify --strict build/PhoenixLab/OpenUSB4.kext
+
+build/OpenUSB4.o: OpenUSB4.cpp Phoenix.hpp PhoenixProtocol.hpp OpenUSB4.hpp USB4Regs.hpp TBReportNodes.hpp TBNetwork.hpp | build
 	clang++ $(CXXFLAGS) -c OpenUSB4.cpp -o $@
 
-build/XDomain.o: XDomain.cpp OpenUSB4.hpp USB4Regs.hpp TBNetwork.hpp | build
+build/XDomain.o: XDomain.cpp OpenUSB4.hpp Phoenix.hpp PhoenixProtocol.hpp USB4Regs.hpp TBNetwork.hpp | build
 	clang++ $(CXXFLAGS) -c XDomain.cpp -o $@
 
 build/TBNetwork.o: TBNetwork.cpp TBNetwork.hpp OpenUSB4.hpp | build

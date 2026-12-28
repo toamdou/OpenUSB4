@@ -6,6 +6,8 @@
 
 <p align="center"><a href="README.md">English</a></p>
 
+> **Fork 说明 — AMD Pink Sardine（Radeon 780M）实验分支。** 本分支保留上游 Intel 驱动代码，并新增面向星耀 14（Radeon 780M）的 AMD `1022:1668` / `1022:1669` 实验性支持。改动说明见下文「本分支改动」，完整技术说明与安全警告见 [PHOENIX.md](PHOENIX.md)。
+
 如果对你有帮助，欢迎在 [GitHub](https://github.com/yuanshuai2017/OpenUSB4) 点个 ⭐ Star，让更多用户看到。
 
 ---
@@ -13,6 +15,31 @@
 OpenUSB4 是面向 Intel 集成雷电 4 / USB4 控制器及独立 Intel Maple Ridge（`JHL8540` / `JHL8340`）、Alpine Ridge C（`JHL6340` / `JHL6540`）控制器的 macOS 原生内核驱动，同时支持软件连接管理器（SW CM）与固件 ICM 模式。在集成平台与独立 Maple Ridge 上无需修改 DSDT 或 `SSDT-XOSI`，自动接管控制权、建立 40 Gb/s 双通道 PCIe 隧道、在「系统信息」原生显示雷雳总线与外设真实型号（含只读 USB4 DROM 读取），并自动注册原生「雷雳网桥 (`bridge0`)」。
 
 **Intel NUC8（Alpine Ridge C 雷电 3 ICM）**：该机未插线时控制器被 power gate，必须在 PCI 枚举前通过少量 OpenCore ACPI 补丁完成强制加电与 OEM `OSUP` 寄存器握手。完整、已实机验证的配置见 [Models/NUC8/README_CN.md](Models/NUC8/README_CN.md)（英文版：[Models/NUC8/README.md](Models/NUC8/README.md)）。
+
+## 本分支改动：AMD Pink Sardine / Radeon 780M
+
+本分支在上游 v0.12.0（`f038d2f`）基础上新增实验性 AMD **Pink Sardine** USB4 主机路由器后端，面向星耀 14（Radeon 780M）：两颗 AMD NHI（`1022:1668` NHI0 @ `00:00.5`、`1022:1669` NHI1 @ `00:00.6`）和两个相同的 `1022:14ef` PCIe 桥（`00:03.1` / `00:04.1`）。Intel 平台仍沿用上游原有代码路径。
+
+### 做了什么
+
+- **平台匹配**（`USB4Regs.hpp`、`OpenUSB4.cpp`）：新增 AMD 厂商 ID `0x1022`、平台标志 `kUSB4PlatPhoenix`、`1022:1668` / `1022:1669` 两张 NHI 表项，以及 AMD 厂商名显示（`TBReportNodes.cpp`）。AMD 探测必须带 `-xyusb4cm`，并同时满足 `_SUB = 1d05:e005`、PCI class `0c0340` 和预期的设备/功能号。AMD 表项不会参与 Intel 主机路由器名称查找。
+- **只读探测目标**（`Phoenix.cpp`、`Phoenix.hpp`、`OpenUSB4_info.c`、`amd_plist.py`、`Makefile`）：`make amd` 生成 `local.xingyao.OpenUSB4AMD` 0.2.0，只读取控制器能力和电源状态，不写 PCI/MMIO，也不创建雷雳总线；`make test-amd` 运行 `PhoenixTest.cpp` 中的离线模拟测试。
+- **Phoenix 主动控制后端**（`OpenUSB4.cpp`、`OpenUSB4.hpp`、`PhoenixProtocol.hpp`、`XDomain.cpp`）：在 `-xyusb4cm` 下，每个 NHI 先确认具备接管条件（`REG_CAPS = 3`、各 TX/RX 环均空闲、MSI 索引 1、PM D0、BAR0 512 KiB），通过 ACPI 协商平台级和 USB4 `_OSC`（`U4PC = 15`），用 `IODMACommand` 映射控制环/TBIP 环，定位配对的 `1022:14ef` 桥（`GP11` / `GP12`），枚举主机路由器并发布原生拓扑。每口参数 `xyusb4p1=0..5`、`xyusb4p2=0..5` 可选择仅主机路由器、PCIe、USB3、DisplayPort、网络或自动模式（`5`）；单跳路径代码实现 PCIe Hop 表项与端口状态的写入、回读和失败逆序回滚，USB3/DP 适配器协议启停，以及带 Phoenix 专用 UUID/MAC、路由过滤、MSI 清除寄存器和 40 Gb/s 链路上限的 ThunderboltIP/XDomain。
+- **系统信息显示 / 电源状态修复**（`OpenUSB4.cpp`）：`publishHostTbTopology()` 会创建 `IOThunderboltController` → `IOThunderboltLocalNode` 和 `IOThunderboltSwitchUSB4` → `IOThunderboltPort` 节点。`startPhoenix()` 在 `registerPowerDriver()` 后补上 `changePowerStateToPriv(1)`；缺少这一步时 IOPM 会立即评估到状态 0 并调用 `setPowerState(0)` → `phoenixRelease()`，把刚发布的报告节点拆掉但把 `Stage6_TBReport = "published"` 留在属性里，导致「系统信息 → 雷雳/USB4」显示 `No hardware was found`。同时 `teardownHostTbTopology()` 现在会清除 `Stage6_TBReport`。
+- **睡眠唤醒与清理钩子**（`OpenUSB4.cpp`、`XDomain.cpp`）：新增 Phoenix 专用的 `setPowerState` / `stop` / `phoenixRelease` 路径、适配器/协议清理、回滚状态（`AMDPathCleanup`、`AMDProtocolCleanup`）、桥链路/窗口诊断，并在 PCIe/USB3/DP 路径激活或睡眠期间阻止 XDomain/TBIP 收包。
+- **诊断脚本与文档**：新增 `collect-amd.py`（只汇总 USB4 相关 PCI/IORegistry 信息）、`check-p916f.py`（将 IORegistry 快照与 SSDT24/SSDT27 离线交叉核对）、`p916f-read.c`（针对本机固定 BDF/BAR 的只读用户态盘点工具）、`PHOENIX.md`，以及用于打包主动版 kext 的 `make amd-lab`（产物为 `build/PhoenixLab/OpenUSB4.kext`，personality 名为 `PhoenixLab`，bundle ID 仍为 `io.github.yuanshuai2017.OpenUSB4`）。
+
+### 实测状态
+
+- 在星耀 14 上运行此前安装的 `OpenUSB4` 0.12.0 并带 `-xyusb4cm xyusb4p1=5 xyusb4p2=5` 时：两颗 AMD NHI 均匹配并绑定、主机路由器枚举成功、`TBNetController` 启动（`en3` / `en4`）、`Stage7_NetController = "started"`。
+- 该版本暴露了上述电源状态问题：启动后立即出现 `AMDState = "sleep"`、`IOPowerManagement.CurrentPowerState = 0`，IORegistry 中没有任何存活的 `IOThunderboltController` 实例。本分支的电源修复已编译并写入 EFI，但**尚未重启验证** `ioreg -p IOService -c IOThunderboltController -r -l` 和 `system_profiler SPThunderboltDataType`。
+- **尚未测试任何真实外接 USB4/雷雳设备、扩展坞、显示器或第二台主机。** PCIe/USB3/DP 隧道、XDomain/TBIP 网络、热插拔和睡眠唤醒仍属实验性；`PhoenixTest.cpp` 和 `check-p916f.py` 是离线/模拟检查，不代表硬件验证通过。
+
+### 安全提示
+
+- 主动模式会写 PCIe 配置空间和 MMIO，并开启 bus mastering；测试时只连接可信设备。
+- 该路径针对 R11 实验机，需要匹配的 SSDT/ACPI 配置（`U4PC`、SSDT24/SSDT27 的端口声明）和 `-xyusb4cm`。`p916f-read.c` 固定了本机地址，不要直接用于其他机器。
+- 不要同时加载 `OpenUSB4.kext`、`OpenUSB4AMD.kext`、Apple 的 `IOThunderboltFamily.kext` / `AppleThunderboltNHI` 或旧版 NHI 驱动。务必保留可启动的 OpenCore 备份，并准备好移除 `-xyusb4cm` 或回滚 kext。
 
 ## 功能
 
@@ -97,9 +124,12 @@ OpenUSB4 是面向 Intel 集成雷电 4 / USB4 控制器及独立 Intel Maple Ri
 | 参数 | 作用 |
 | --- | --- |
 | `-openusb4_off` | 应急关闭开关，完全跳过驱动加载（同时兼容旧参数 `-lnlusb4_off`）。 |
-| `-openusb4_nonet` | 仅关闭雷雳网桥（`bridge0`）虚拟网卡，保留 USB4 PCIe 隧道功能。 |
+| `-openusb4_nonet` | 关闭雷雳网桥/网络控制器（同样作用于 AMD 自动模式），保留其余 USB4 功能。 |
 | `-openusb4_noe2e` | 关闭 ThunderboltIP 接收环的 NHI 硬件端到端流控（`TBNET_E2E`，默认开启）。 |
 | `-openusb4_nobridge` | 关闭独立 Maple Ridge 的开机前 `PCI-Thunderbolt` 自动注入钩子（`OpenUSB4BridgePrep`）。 |
+| `-xyusb4cm` | **仅 AMD 分支。** 启用实验性 Phoenix 主动控制后端；不带此参数时 AMD NHI 不会匹配。 |
+| `xyusb4p1=0..5`、`xyusb4p2=0..5` | **仅 AMD 分支。** 每口模式：`0` 仅主机路由器、`1` PCIe、`2` USB3、`3` DisplayPort、`4` 网络、`5` 自动。 |
+| `-xyusb4pcie`、`-xyusb4usb3`、`-xyusb4dp`、`-xyusb4net` | **仅 AMD 分支。** 未指定每口模式时的全局协议启用开关。 |
 
 ## 已知说明
 
@@ -127,6 +157,16 @@ make clean && make
 ```
 
 产物位于 `build/OpenUSB4.kext`。如需扩展新的 Intel 集成控制器，只需在 `Info.plist`（`IOPCIMatch`）和 [USB4Regs.hpp](USB4Regs.hpp) 的 `kUSB4PlatformTable` 中各加一条记录。
+
+### AMD / Phoenix 构建目标（本分支）
+
+```sh
+make clean && make amd-lab   # 主动版 AMD kext -> build/PhoenixLab/OpenUSB4.kext（需要 -xyusb4cm）
+make test-amd                # 生成只读 OpenUSB4AMD.kext 并运行 Phoenix 离线测试
+make amd                     # 只读探测 kext -> build/OpenUSB4AMD.kext（不接管控制器）
+```
+
+默认 `make` 仍只生成上游 Intel 版 kext，不匹配 AMD NHI。`make amd-lab` 使用匹配 `1022:1668` / `1022:1669` 的 `PhoenixLab` personality；平台前提、寄存器前提和实验模式警告见 [PHOENIX.md](PHOENIX.md)。
 
 ## 致谢
 

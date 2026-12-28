@@ -8,10 +8,13 @@
 #include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/pci/IOPCIDevice.h>
+#include <IOKit/IODMACommand.h>
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
 #include <sys/kpi_mbuf.h>
 
 #include "USB4Regs.hpp"
+#include "Phoenix.hpp"
+#include "PhoenixProtocol.hpp"
 #include "TBReportNodes.hpp"
 
 class TBNetController;
@@ -110,6 +113,33 @@ private:
     volatile uint8_t *fBar0Base;
     uint32_t fBar0Len;
     bool fPCIOpened;
+    bool fPhoenix = false;
+    bool fPhoenixOwned = false;
+    bool fPhoenixBusMaster = false;
+    bool fPhoenixTunnel = false;
+    bool fPhoenixPM = false;
+    phoenix::Path fPath = {};
+    bool phoenixPathIO(bool write,const phoenix::Path::Entry &e,unsigned i,uint32_t *words);
+    void phoenixUndo();
+    void phoenixCheckBridge(USB4PortSlot *slot,bool rescan);
+    IODMACommand *fPhoenixMaps[4] = {};
+    IODMACommand *fPhoenixNetMaps[4] = {};
+    bool fPhoenixUSB=false, fPhoenixDP=false;
+    phoenix::Adapter fUSBHost={},fDPHost={};
+    phoenix::Protocol fProtocol={}, fDisplay={};
+    struct ProtocolIO {
+        OpenUSB4 *owner;
+        bool operator()(bool write,phoenix::Reg r,uint32_t *words);
+        void delay();
+    };
+    void phoenixProtocolStop();
+    bool startPhoenix();
+    bool phoenixReady();
+    bool phoenixGrant();
+    void phoenixClear();
+    void phoenixMask();
+    void phoenixRelease();
+    void phoenixBridge();
     uint32_t fHopCount;
     bool fForcePowerAsserted;
     uint32_t fArEjectableSweepLeft;
@@ -509,6 +539,7 @@ private:
     bool swCmDisconnectXDomain();
 
 public:
+    uint64_t networkCapacity() const {return fPhoenix?40000000000ULL:80000000000ULL;}
     bool init(OSDictionary *dict = nullptr) override;
     IOService *probe(IOService *provider, SInt32 *score) override;
     bool start(IOService *provider) override;
