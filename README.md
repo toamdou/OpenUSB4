@@ -1,4 +1,12 @@
-<h1 align="center">OpenUSB4</h1>
+<h1 align="center">OpenUSB4 · Xingyao 14 H 255</h1>
+
+**P916F status · 2026-12-29**　[System port](https://github.com/toamdou/xingyao14-macos-tahoe/tree/main/ports/Xingyao14/R13) · [Phoenix notes](PHOENIX.md) · [简体中文](README_CN.md)
+
+R12 on Tahoe 25G5511c registered two AMD NHIs in automatic mode, two network controllers and a Thunderbolt bridge. The WD19TB cold-boot results below predate R13. Commit `b48bd53` passed `make test-amd amd-lab` and signature verification. Hardware unplug, replug and sleep tests are pending.
+
+R13 preserves tunnels in training and CL0s, CL1 and CL2. After a disconnect, the driver requests a PCI rescan only for the local `1022:14ef` bridge with a down link and remaining children. `AMDUnplugChildren` describes the pre-scan tree. `AMDUnplugScanResult` reports the request result only. Check for SWUS and XHCITR removal and a full minute without CNR errors before reconnecting. Use trusted devices only.
+
+### Upstream Intel overview
 
 <p align="center"><b>Native macOS Thunderbolt 3 / 4 / USB4 driver for Intel integrated &amp; discrete Maple Ridge / Alpine Ridge C controllers</b><br>macOS 15 Sequoia &amp; 26 Tahoe · 40 Gb/s PCIe · Native Thunderbolt Bridge · S0ix · Intel 11th Gen to Core Ultra + JHL8540/JHL8340 + JHL6340/JHL6540</p>
 

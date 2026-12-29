@@ -1,4 +1,12 @@
-<h1 align="center">OpenUSB4</h1>
+<h1 align="center">OpenUSB4 · 星耀 14 H 255</h1>
+
+**P916F 当前状态 · 2026-12-29**　[整机移植](https://github.com/toamdou/xingyao14-macos-tahoe/tree/main/ports/Xingyao14/R13) · [Phoenix 技术说明](PHOENIX.md) · [英文版](README.md)
+
+R12 在 Tahoe 25G5511c 上验证了双 NHI 自动模式、两个网络控制器和雷雳网桥注册。WD19TB 冷启动记录见下文。R13 的 `b48bd53` 已通过 `make test-amd amd-lab` 和签名检查，拔坞、重插与深睡恢复待实测。
+
+R13 保留处于训练或 CL0s、CL1、CL2 的隧道。物理断开后，仅在本端 `1022:14ef` 链路已断且仍有下游节点时请求 PCI 复扫。`AMDUnplugChildren` 记录复扫前状态，`AMDUnplugScanResult` 只表示请求结果。验收时确认旧 SWUS 和 XHCITR 退出、至少一分钟无 CNR，再接回扩展坞。仅连接可信外设。
+
+### 上游 Intel 项目说明
 
 <p align="center"><b>Intel 集成 &amp; 独立 Maple Ridge / Alpine Ridge C 雷电 3 / 4 / USB4 的 macOS 原生驱动</b><br>macOS 15 Sequoia &amp; 26 Tahoe · 40 Gb/s PCIe 隧道 · 原生雷雳网桥 · S0ix 深度休眠 · Intel 11 代至酷睿 Ultra + JHL8540/JHL8340 + JHL6340/JHL6540</p>
 
