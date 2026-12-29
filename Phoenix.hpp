@@ -1,6 +1,13 @@
 #pragma once
 #include "USB4Regs.hpp"
 namespace phoenix {
+inline bool disconnected(bool amd,unsigned state) {
+    // CL0s, CL1, CL2 and training are not proof of unplug.
+    return amd ? (state==0 || state==7) : state!=2;
+}
+inline bool rescanOffline(uint32_t id,uint16_t status,bool children,bool sleeping) {
+    return !sleeping && children && id==0x14ef1022 && status!=0xffff && !(status&(1u<<13));
+}
 inline bool memoryWindow(uint32_t reg,uint32_t baseHi=0,uint32_t limitHi=0) {
     if (reg==~0u) return false;
     auto base=(uint64_t(baseHi)<<32) | (uint64_t(reg & 0xfff0)<<16);

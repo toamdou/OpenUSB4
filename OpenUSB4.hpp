@@ -123,6 +123,7 @@ private:
     bool phoenixPathIO(bool write,const phoenix::Path::Entry &e,unsigned i,uint32_t *words);
     void phoenixUndo(bool pauseOnFailure);
     void phoenixCheckBridge(USB4PortSlot *slot,bool rescan);
+    void unplugTunnel(USB4PortSlot *slot);
     IODMACommand *fPhoenixMaps[4] = {};
     IODMACommand *fPhoenixNetMaps[4] = {};
     bool fPhoenixUSB=false, fPhoenixDP=false;

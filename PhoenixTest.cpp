@@ -93,6 +93,16 @@ static void dock() {
     }
 }
 int main() {
+    for(unsigned s=0;s<16;s++) {
+        assert(phoenix::disconnected(true,s)==(s==0 || s==7));
+        assert(phoenix::disconnected(false,s)==(s!=2));
+    }
+    assert(phoenix::rescanOffline(0x14ef1022,0,true,false));
+    assert(!phoenix::rescanOffline(0x14ef1022,0x2000,true,false));
+    assert(!phoenix::rescanOffline(0x14ef1022,0xffff,true,false));
+    assert(!phoenix::rescanOffline(0xffffffff,0,true,false));
+    assert(!phoenix::rescanOffline(0x14ef1022,0,false,false));
+    assert(!phoenix::rescanOffline(0x14ef1022,0,true,true));
     dock();
     protocols(false);protocols(true);
     using namespace phoenix;

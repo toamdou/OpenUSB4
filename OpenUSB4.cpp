@@ -3381,6 +3381,21 @@ void OpenUSB4::phoenixCheckBridge(USB4PortSlot *slot,bool rescan) {
     setProperty("AMDPCIChild",child);
 }
 
+// Physical lane events only. Sleep and service stop still use teardown directly.
+void OpenUSB4::unplugTunnel(USB4PortSlot *slot) {
+    tearDownDownstreamPCIe(slot);
+    if (!fPhoenix || fSleeping || !fPhoenixOwned || slot!=&fPorts[0]) return;
+    auto bridge=slot->trpBridge;
+    if (!bridge || bridge->isInactive()) return;
+    removeProperty("AMDUnplugScanResult");
+    const bool children=trpHasPciChildren(slot);
+    setProperty("AMDUnplugChildren",children);
+    if (!phoenix::rescanOffline(bridge->configRead32(0),bridge->configRead16(0x6a),children,fSleeping)) return;
+    // Let IOPCIFamily reconcile the offline tree. Never eject the root or NHI.
+    auto result=bridge->requestProbe(kIOPCIProbeOptionNeedsScan|kIOPCIProbeOptionDone);
+    setProperty("AMDUnplugScanResult",uint64_t(uint32_t(result)),32);
+}
+
 void OpenUSB4::tearDownDownstreamPCIe(USB4PortSlot *slot) {
     if (!slot || !slot->tunnelActive) {
         return;
@@ -5780,10 +5795,10 @@ void OpenUSB4::hotPlugTimerFired(OSObject *owner, IOTimerEventSource *sender) {
                 slot->bootResetDone = true;
                 slot->hotPlugRetries = 0;
                 (void)self->bringUpDownstreamPCIe(slot);
-            } else if (state != 2U && (slot->tunnelActive || slot->xdomainActive || slot->xdomainProbed)) {
+            } else if (phoenix::disconnected(self->fPhoenix,state) && (slot->tunnelActive || slot->xdomainActive || slot->xdomainProbed)) {
                 slot->hotPlugRetries = 0;
                 if (slot->tunnelActive) {
-                    self->tearDownDownstreamPCIe(slot);
+                    self->unplugTunnel(slot);
                 }
                 if (slot->xdomainActive || slot->xdomainProbed) {
                     slot->xdomainActive = false;
@@ -5909,9 +5924,9 @@ void OpenUSB4::pollTimerFired(OSObject *owner, IOTimerEventSource *sender) {
                         if (state == 2U && !slot->tunnelActive && !slot->xdomainActive) {
                             slot->bootResetDone = true;
                             (void)self->bringUpDownstreamPCIe(slot);
-                        } else if (state != 2U && (slot->tunnelActive || slot->xdomainActive || slot->xdomainProbed)) {
+                        } else if (phoenix::disconnected(self->fPhoenix,state) && (slot->tunnelActive || slot->xdomainActive || slot->xdomainProbed)) {
                             if (slot->tunnelActive) {
-                                self->tearDownDownstreamPCIe(slot);
+                                self->unplugTunnel(slot);
                             }
                             if (slot->xdomainActive || slot->xdomainProbed) {
                                 slot->xdomainActive = false;
@@ -5964,7 +5979,7 @@ void OpenUSB4::pollTimerFired(OSObject *owner, IOTimerEventSource *sender) {
             uint32_t lc[2] = {0};
             if (self->cfgRead(0, kUSB4SpacePort, slot->lane0Port, slot->lane0CapOff, 2, lc, 100)) {
                 uint8_t state = static_cast<uint8_t>((lc[1] >> 26) & 0xfU);
-                if (state != 2U) {
+                if (phoenix::disconnected(self->fPhoenix,state)) {
                     slot->lastLaneState = state;
                     char stKey[32], stVal[64];
                     snprintf(stKey, sizeof(stKey), "Stage3_Lane_P%02u_State", slot->lane0Port);
@@ -5973,7 +5988,7 @@ void OpenUSB4::pollTimerFired(OSObject *owner, IOTimerEventSource *sender) {
                              (lc[1] >> 16) & 0xfU, (lc[1] >> 20) & 0x3fU);
                     self->setProperty(stKey, stVal);
                     if (slot->tunnelActive) {
-                        self->tearDownDownstreamPCIe(slot);
+                        self->unplugTunnel(slot);
                     }
                     if (slot->xdomainActive || slot->xdomainProbed) {
                         slot->xdomainActive = false;
