@@ -1,8 +1,8 @@
 # OpenUSB4 · 星耀 14 AMD Phoenix
 
-[下载 OpenUSB4 0.12.0 · R13 ZIP](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/releases/download/1.0/Xingyao14-USB4-1.0.zip) · [安装与回退](Tahoe/README.md) · [星耀整机索引](https://github.com/toamdou/xingyao14-macos-tahoe)
+[下载 OpenUSB4 0.12.0 · R13 ZIP](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/releases/download/1.0/Xingyao14-USB4-R39-Offline-1.0.zip) · [安装与回退](Tahoe/README.md) · [星耀整机索引](https://github.com/toamdou/xingyao14-macos-tahoe)
 
-仓库根目录 `Install.command` 下载并核对固定版本。离线安装请解压 Release 中的 ZIP，运行包内 `Install.command`。
+**离线安装** · 完整解压 Release 的 Offline ZIP，双击包内 `Install.command`，授权一次即可。无需联网、开发工具或预装 Python。仓库根目录脚本仅接受同目录的离线 ZIP。
 
 ## 支持的硬件与版本
 
@@ -10,7 +10,7 @@ P916F-HPT-R，Ryzen 7 H 255，子系统 `1d05:e005`。两路 NHI 为 `1022:1668`
 
 ## 安装
 
-在 macOS 26.x x86_64 上使用 OpenCore 1.0.8。保留可启动的备用 EFI。解压后运行 `bash Install.command --probe`，确认硬件后双击 `Install.command`，选择正确的 EFI，保存回退编号并手动重启。整机总包已包含本组件。不要与 XYNHI、只读探测版或其他 USB4 控制器驱动重复加载。
+在 macOS 26.x x86_64 上使用 OpenCore 1.0.8。保留可启动的备用 EFI。解压后运行 `bash Install.command --probe`，确认硬件后双击 `Install.command`，自动匹配 EFI，保存回退编号并手动重启。整机总包已包含本组件。不要与 XYNHI、只读探测版或其他 USB4 控制器驱动重复加载。
 
 `-xyusb4cm xyusb4p1=5 xyusb4p2=5` 为双口自动模式。端口模式 0 只管理主路由器，1 为 PCIe，2 为 USB3，3 为 DP，4 为雷雳网络，5 为自动。使用可信设备。需要撤销时运行 `bash Install.command --undo 编号`。
 
