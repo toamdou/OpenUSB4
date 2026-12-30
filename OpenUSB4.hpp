@@ -119,6 +119,7 @@ private:
     bool fPhoenixBusMaster = false;
     bool fPhoenixTunnel = false;
     bool fPhoenixPM = false;
+    bool fXY42D3 = false, fXY42Idle = false;
     phoenix::Path fPath = {};
     bool phoenixPathIO(bool write,const phoenix::Path::Entry &e,unsigned i,uint32_t *words);
     void phoenixUndo(bool pauseOnFailure);

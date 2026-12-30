@@ -4,7 +4,7 @@
   ],
   "files": {
     "USB4/Kexts/OpenUSB4.kext/Contents/Info.plist": "744dea898b0ba033ba81a4fc8f9f5b31eeaf349e090a002c04d50b67a59ed2ba",
-    "USB4/Kexts/OpenUSB4.kext/Contents/MacOS/OpenUSB4": "95cb5a94d41c8387631698863544ea829dcaa27cede955290b43510e871645ea",
+    "USB4/Kexts/OpenUSB4.kext/Contents/MacOS/OpenUSB4": "2ff22e0b951208f39cfdff6a8656e6bbe8f54b0971d0975e1a661a01e38d7678",
     "USB4/Kexts/OpenUSB4.kext/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
     "USB4/entry.plist": "e437c37643548da94a45ca461134e0becca92a35e395254a5a6de523df1d816d"
   },

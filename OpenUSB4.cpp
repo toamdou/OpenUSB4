@@ -1,3 +1,4 @@
+#include "idle.hpp"
 #include "OpenUSB4.hpp"
 #include "Phoenix.hpp"
 #include "TBNetwork.hpp"
@@ -1311,6 +1312,11 @@ void OpenUSB4::stopControlRings() {
         writeMMIO32(NHI_REG_RX_OPTIONS_BASE, 0);
         (void)readMMIO32(NHI_REG_TX_OPTIONS_BASE);
         IOSleep(10);
+    }
+    if(fPhoenix && fSleeping && fBar0Base && fRingsStarted && fPCIDevice && !fPCIDevice->isInactive()) {
+        const auto tx=readMMIO32(NHI_REG_TX_OPTIONS_BASE);
+        const auto rx=readMMIO32(NHI_REG_RX_OPTIONS_BASE);
+        fXY42Idle=tx!=~0u && rx!=~0u && phoenix::ringsIdle(tx,rx);
     }
     fRingsStarted = false;
 
@@ -6395,8 +6401,36 @@ bool OpenUSB4::start(IOService *provider) {
 IOReturn OpenUSB4::setPowerState(unsigned long powerStateOrdinal, IOService * /*whatDevice*/) {
     if (fPhoenix) {
         if (!powerStateOrdinal && !fSleeping) {
-            fSleeping=true;phoenixRelease();setProperty("AMDState","sleep");
+            fSleeping=true;
+            // Finish R13 teardown before asking IOPCIFamily to manage the next transition.
+            // No forced PMCSR writes, USB resets, bridge power changes or runtime D3.
+            bool empty=false;
+            int off=0;
+            if (!PE_parse_boot_argn("-xy42nod3",&off,sizeof(off)) && fPhoenixOwned && fPortCount==1 &&
+                fPCIDevice && !fPCIDevice->isInactive() && !fPendingProbeMask &&
+                phoenix::match(fPCIDevice->configRead32(0),fPCIDevice->configRead32(0x2c),
+                    fPCIDevice->configRead32(8)>>8,fPCIDevice->getDeviceNumber(),fPCIDevice->getFunctionNumber())) {
+                auto &slot=fPorts[0];
+                auto bridge=slot.trpBridge;
+                const bool used=slot.tunnelActive || slot.adoptedTunnel || slot.xdomainActive ||
+                    slot.dsSwitchNode || fXdUp || fNetRingStarted || fPath.written || fProtocol.used || fDisplay.used;
+                if (bridge && !bridge->isInactive() && slot.lane0Port==2 && slot.lane1Port==3 && !used)
+                    empty=xy42::empty(slot.lastLaneState,used,bridge->configRead32(0),bridge->configRead16(0x6a),trpHasPciChildren(&slot));
+            }
+            fXY42Idle=false;
+            phoenixRelease();
+            if (empty && fXY42Idle && !fRingsStarted && !fNetRingStarted && !fPhoenixOwned && !fPCIDevice->isInactive()) {
+                const auto rc=fPCIDevice->enablePCIPowerManagement(kPCIPMCSPowerStateD3);
+                fXY42D3=rc==kIOReturnSuccess;
+                setProperty("XY42SleepD3",fXY42D3?"requested":"denied");
+            } else setProperty("XY42SleepD3","skipped");
+            setProperty("AMDState","sleep");
         } else if (powerStateOrdinal && fSleeping) {
+            if(fXY42D3 && fPCIDevice && !fPCIDevice->isInactive()) {
+                const auto rc=fPCIDevice->enablePCIPowerManagement(kPCIPMCSPowerStateD0);
+                setProperty("XY42PolicyRestored",rc==kIOReturnSuccess);
+                fXY42D3=false;
+            }
             fSleeping=false;
             if (!startPhoenix()) { phoenixRelease(); setProperty("AMDState","wake-stopped"); }
         }

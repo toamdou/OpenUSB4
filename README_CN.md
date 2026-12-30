@@ -1,12 +1,12 @@
 # OpenUSB4 · 星耀 14 AMD Phoenix
 
-[下载 OpenUSB4 0.12.0 · R13 ZIP](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/releases/download/1.0/Xingyao14-USB4-R39-Offline-1.0.zip) · [安装与回退](Tahoe/README.md) · [星耀整机索引](https://github.com/toamdou/xingyao14-macos-tahoe)
+[下载 OpenUSB4 0.12.0 · R42 ZIP](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/releases/download/1.0/Xingyao14-USB4-R48-Offline-1.0.zip) · [安装与回退](Tahoe/README.md) · [星耀整机索引](https://github.com/toamdou/xingyao14-macos-tahoe)
 
 **离线安装** · 完整解压 Release 的 Offline ZIP，双击包内 `Install.command`，授权一次即可。无需联网、开发工具或预装 Python。仓库根目录脚本仅接受同目录的离线 ZIP。
 
 ## 支持的硬件与版本
 
-P916F-HPT-R，Ryzen 7 H 255，子系统 `1d05:e005`。两路 NHI 为 `1022:1668` 和 `1022:1669`，对应 GP11 / GP12，桥为 `1022:14ef`。R13 的 OpenUSB4 0.12.0 构建 UUID 前缀为 `AA06304E`。
+P916F-HPT-R，Ryzen 7 H 255，子系统 `1d05:e005`。两路 NHI 为 `1022:1668` 和 `1022:1669`，对应 GP11 / GP12，桥为 `1022:14ef`。R42 的 OpenUSB4 0.12.0 构建 UUID 前缀为 `CB7FCA4C`。
 
 ## 安装
 
@@ -16,6 +16,6 @@ P916F-HPT-R，Ryzen 7 H 255，子系统 `1d05:e005`。两路 NHI 为 `1022:1668`
 
 ## 运行状态与构建
 
-实机识别双 NHI、双网络控制器与雷雳桥。WD19TB 冷启动记录来自前一版。R13 在训练和低功耗链路状态保留隧道，断开后仅对链路已断且仍有子设备的本地桥请求重新扫描。扫描请求返回成功不代表设备已移除。热插拔与睡眠恢复仍需实测。
+实机识别双 NHI、双网络控制器与雷雳桥。WD19TB 冷启动记录来自前一版。R42 在训练和低功耗链路状态保留隧道，断开后仅对链路已断且仍有子设备的本地桥请求重新扫描。扫描请求返回成功不代表设备已移除。热插拔与睡眠恢复仍需实测。
 
 开发者在配有 macOS SDK 的环境运行 `make amd-lab`，输出 `build/PhoenixLab/OpenUSB4.kext`。发行基于 OpenUSB4，许可见 [LICENSE](LICENSE)。
