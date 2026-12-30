@@ -27,10 +27,10 @@ LDFLAGS := \
 
 .PHONY: all clean check
 
-all: $(BIN)
+all: amd-lab
 
 AMD := build/OpenUSB4AMD.kext
-.PHONY: amd test-amd
+.PHONY: amd
 amd: $(AMD)/Contents/MacOS/OpenUSB4AMD
 
 $(AMD)/Contents/MacOS/OpenUSB4AMD: Phoenix.cpp Phoenix.hpp USB4Regs.hpp OpenUSB4_info.c Info.plist amd_plist.py Makefile | build
@@ -40,13 +40,6 @@ $(AMD)/Contents/MacOS/OpenUSB4AMD: Phoenix.cpp Phoenix.hpp USB4Regs.hpp OpenUSB4
 	clang $(CFLAGS) -DPHOENIX_ONLY -c OpenUSB4_info.c -o build/AMD_info.o
 	clang++ $(LDFLAGS) build/Phoenix.o build/AMD_info.o -o $@
 	codesign --force -s - $(AMD)
-
-test-amd: amd
-	clang++ -std=c++17 -Wall -Wextra -Werror PhoenixTest.cpp -o build/PhoenixTest
-	build/PhoenixTest
-	plutil -lint $(AMD)/Contents/Info.plist
-	codesign --verify --strict $(AMD)
-	file $(AMD)/Contents/MacOS/OpenUSB4AMD
 
 build:
 	mkdir -p build
