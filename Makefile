@@ -80,7 +80,7 @@ $(BIN): build/OpenUSB4.o build/XDomain.o build/TBNetwork.o build/TBReportNodes.o
 replay:
 	python3 replay.py
 	python3 regression.py
-	cd tests && python3 extra.py && python3 ring.py && python3 hardware.py
+	cd tests && python3 extra.py && python3 ring.py && python3 hardware.py && python3 login.py
 
 check: amd amd-lab replay
 	codesign --verify --strict build/PhoenixLab/OpenUSB4.kext

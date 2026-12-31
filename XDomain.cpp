@@ -569,6 +569,7 @@ void OpenUSB4::xdomainTimerFired() {
             tbipSendLogin();
         } else {
             fTbipLoginWorkArmed = false;
+            fLoginCommand=0;
             setProperty("Stage7_TbipLoginGiveUp", "timeout");
         }
     }
@@ -952,6 +953,7 @@ void OpenUSB4::tbipSendLogin() {
     bzero(pkt, sizeof(pkt));
     uint8_t seq = static_cast<uint8_t>(fTbipLoginRetries & 3U);
     uint32_t cmdId = ++fTbipCmdId;
+    if (fPhoenix && !cmdId) cmdId=++fTbipCmdId;
     tbipFillHeader(pkt, fXdRoute, seq,
                    fXdLocalUuid, fXdRemoteUuid, TBIP_LOGIN, sizeof(pkt), cmdId);
     xdPut32(pkt + 68, TBIP_LOGIN_PROTO_VERSION);
@@ -1076,6 +1078,7 @@ void OpenUSB4::tbipHandlePacket(uint8_t pdf, const uint8_t *hostPkt, uint32_t le
     }
 
     if (type == TBIP_LOGOUT) {
+        fLoginCommand=0;
         LOG("TBIP: received LOGOUT");
         (void)tbipSendLogoutResponse(route, static_cast<uint8_t>(seq), cmdId);
         // Linux master main.c: answer Logout, then if accept_login:
@@ -1107,10 +1110,19 @@ void OpenUSB4::tbipHandlePacket(uint8_t pdf, const uint8_t *hostPkt, uint32_t le
     // UUID. It does not look at the TBIP type/status field at all.
     if (pdf == kUSB4PkgXDomainResp && type == TBIP_LOGIN_RESPONSE) {
         uint32_t status = len >= 72 ? xdGet32(hostPkt + 68) : 0;
-        if (fPhoenix && !phoenix::loginReply(len,status,cmdId,seq,fLoginCommand,fLoginSequence)) {
-            setProperty("Stage7_TbipReject","login_status_or_tag");return;
+        if (fPhoenix) {
+            const char *reason=(!fTbipAcceptLogin || !fTbipLoginWorkArmed || fTbipTearDownPending)
+                ? "login_inactive" : phoenix::loginReject(len,status,cmdId,fLoginCommand);
+            char reply[160];
+            snprintf(reply,sizeof(reply),"%s cmd=%u pending=%u tx_seq=%u rx_seq=%u status=0x%08x len=%u",
+                     reason?reason:"accepted",cmdId,fLoginCommand,fLoginSequence,seq,status,len);
+            setProperty("AMDLoginReply",reply);
+            if (reason) {setProperty("Stage7_TbipReject",reason);return;}
+            fLoginCommand=0;
+            removeProperty("Stage7_TbipReject");
+            removeProperty("Stage7_TbipLoginGiveUp");
+            setProperty("AMDLogin","acknowledged");
         }
-        if (fPhoenix) {fLoginCommand=0;setProperty("AMDLogin","acknowledged");}
         uint32_t macLen = len >= 84 ? xdGet32(hostPkt + 80) : 0;
         char lrDiag[176];
         snprintf(lrDiag, sizeof(lrDiag),
@@ -1871,6 +1883,7 @@ bool OpenUSB4::icmDisconnectXDomain() {
 
 // Linux start_login()
 void OpenUSB4::tbipStartLogin() {
+    fLoginCommand=0;
     fTbipLoginSent = false;
     fTbipLoginReceived = false;
     fTbipLoginRetries = 0;

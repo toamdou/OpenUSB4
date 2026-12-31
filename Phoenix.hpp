@@ -31,8 +31,14 @@ inline bool validPeer(const uint8_t *peer,const uint8_t *local) {
     for (unsigned i=0;i<16;i++) {any|=peer[i];all&=peer[i];diff|=peer[i]^local[i];}
     return any && all!=255 && diff;
 }
-inline bool loginReply(unsigned len,unsigned status,unsigned cmd,unsigned seq,unsigned pending,unsigned tag) {
-    return len>=84 && !status && pending && cmd==pending && seq==tag;
+// TBIP command_id correlates requests. Peers can use their own 2-bit XDomain
+// sequence counter. Route, UUIDs and port generation are checked by the caller.
+inline const char *loginReject(unsigned len,unsigned status,unsigned cmd,unsigned pending) {
+    if (len<84) return "short_login_reply";
+    if (!pending) return "no_pending_login";
+    if (cmd!=pending) return "login_command_mismatch";
+    if (status) return "login_peer_error";
+    return nullptr;
 }
 inline unsigned idleDelay(unsigned checks) {return checks<3?2000:checks<6?5000:10000;}
 inline bool networkReady(uint32_t tx,uint32_t rx,bool e2e) {

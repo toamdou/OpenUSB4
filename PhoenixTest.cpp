@@ -173,8 +173,9 @@ int main() {
     assert(validPeer(remote,local) && !validPeer(local,local) && !validPeer(invalid,local));
     for (auto &v:invalid) v=255;
     assert(!validPeer(invalid,local));
-    assert(loginReply(100,0,7,1,7,1) && !loginReply(68,0,7,1,7,1) && !loginReply(100,1,7,1,7,1));
-    assert(!loginReply(100,0,6,1,7,1) && !loginReply(100,0,7,0,7,1));
+    assert(!loginReject(100,0,7,7) && !loginReject(84,0,7,7));
+    assert(loginReject(83,0,7,7) && loginReject(100,1,7,7));
+    assert(loginReject(100,0,6,7) && loginReject(100,0,0,0));
     const auto en=NHI_RING_FLAG_ENABLE,fc=NHI_RING_FLAG_E2E_FC;
     assert(networkReady(en,en,false) && networkReady(en,en|fc|4096,true));
     assert(!networkReady(0,en,false) && !networkReady(en,~0u,true) && !networkReady(en,en,true));
