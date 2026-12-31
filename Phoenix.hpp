@@ -12,7 +12,7 @@ inline bool memoryWindow(uint32_t reg,uint32_t baseHi=0,uint32_t limitHi=0) {
     if (reg==~0u) return false;
     auto base=(uint64_t(baseHi)<<32) | (uint64_t(reg & 0xfff0)<<16);
     auto limit=(uint64_t(limitHi)<<32) | (reg&0xfff00000u) | 0xfffffu;
-    return base<=limit;
+    return base!=0 && base<=limit;
 }
 // One physical receptacle per P916F NHI. Program sinks before sources.
 struct Path {
@@ -21,14 +21,23 @@ struct Path {
         uint32_t saved[2];
     } entries[7];
     unsigned written;
-    template<class IO> bool restore(IO io) {
-        bool ok=true;
+    template<class IO> bool restore(IO io,bool departed=false) {
         while (written) {
-            unsigned i=--written;
+            unsigned i=written-1;
             auto &e=entries[i];
-            if (!io(true,e,i,e.saved)) ok=false;
+            // A route can already name the replacement dock.
+            if (!(departed && e.route)) {
+                uint32_t back[2]={};
+                if (!io(true,e,i,e.saved) || !io(false,e,i,back) || back[0]==~0u ||
+                    !matches(i,back,e.saved)) return false;
+            }
+            --written;
         }
-        return ok;
+        return true;
+    }
+    static bool matches(unsigned i,const uint32_t *back,const uint32_t *expected) {
+        unsigned mask=i<4 ? 0x80ffffffu : i==6 ? USB4_PORT_CS_19_PC : USB4_ADP_PCIE_CS_0_PE;
+        return !((back[0]^expected[0])&mask) && (i>=4 || !((back[1]^expected[1])&0x0f00070fu));
     }
     template<class IO> bool activate(IO io,unsigned lane,unsigned host,unsigned hc,unsigned uc,
                                      unsigned up,unsigned device,unsigned dc,unsigned hcr,unsigned dcr,bool shared=false) {
@@ -54,8 +63,31 @@ struct Path {
             else v[0]|=i==6 ? USB4_PORT_CS_19_PC : USB4_ADP_PCIE_CS_0_PE;
             // A lost response can still mean the write reached the router.
             written=i+1;
-            unsigned mask=i<4 ? 0x8001ffffu : i==6 ? USB4_PORT_CS_19_PC : USB4_ADP_PCIE_CS_0_PE;
-            if (!io(true,e,i,v) || !io(false,e,i,check) || check[0]==~0u || ((check[0]^v[0])&mask)) return false;
+            if (!io(true,e,i,v) || !io(false,e,i,check) || check[0]==~0u || !matches(i,check,v)) return false;
+        }
+        return true;
+    }
+};
+// Local XDomain hops need their own journal. A lost write response must
+// leave enough information for teardown even before the login completes.
+struct DmaPath {
+    struct Hop {unsigned port,offset;uint32_t saved[2];} hops[2];
+    unsigned used;
+    template<class IO> bool program(IO io,unsigned port,unsigned id,unsigned next,unsigned out,unsigned credits) {
+        if (used>=2 || !port || !out || !id || id>2047 || !next || next>2047 || credits>127) return false;
+        auto &h=hops[used];h={port,id*2,{}};
+        if (!io(false,h,h.saved) || (h.saved[0]>>31) || h.saved[1]==~0u) return false;
+        uint32_t v[2]={h.saved[0],h.saved[1]},back[2]={};
+        usb4BuildHopEntryEx(v,uint16_t(next),uint8_t(out),true,credits!=0,uint8_t(credits),
+                            USB4_DMA_PRIORITY,USB4_DMA_WEIGHT,credits!=0,!credits);
+        ++used;
+        return io(true,h,v) && io(false,h,back) && Path::matches(0,back,v);
+    }
+    template<class IO> bool restore(IO io) {
+        while (used) {
+            auto &h=hops[used-1];uint32_t back[2]={};
+            if (!io(true,h,h.saved) || !io(false,h,back) || !Path::matches(0,back,h.saved)) return false;
+            --used;
         }
         return true;
     }

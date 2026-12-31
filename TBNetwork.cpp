@@ -54,6 +54,19 @@ void TBNetController::free() {
     super::free();
 }
 
+IOReturn TBNetController::registerWithPolicyMaker(IOService *policy) {
+    static IOPMPowerState states[2]={
+        {kIOPMPowerStateVersion1,0,0,0,0,0,0,0,0,0,0,0},
+        {kIOPMPowerStateVersion1,kIOPMPowerOn|kIOPMDeviceUsable,kIOPMPowerOn,kIOPMPowerOn,0,0,0,0,0,0,0,0}
+    };
+    return policy ? policy->registerPowerDriver(this,states,2) : kIOReturnBadArgument;
+}
+
+IOReturn TBNetController::setPowerState(unsigned long state,IOService *) {
+    __atomic_store_n(&fPowered,state!=0,__ATOMIC_RELEASE);
+    return kIOPMAckImplied;
+}
+
 bool TBNetController::start(IOService *provider) {
     if (fStarted) {
         return true;
@@ -132,6 +145,7 @@ void TBNetController::stop(IOService *provider) {
     fEnabled = false;
     OSSafeReleaseNULL(fInterface);
     super::stop(provider);
+    fOwner=nullptr;
     setProperty("Stage9_NetStop", "done");
 }
 
@@ -346,7 +360,7 @@ void TBNetController::deliverRx(const uint8_t *data, uint32_t len) {
     // partly initialized interface/mbuf state (panic in _m_mclfree ->
     // _IOLockLock with CR2=0x180 at uptime ~2.1s). Require the controller to
     // be fully started, its interface attached, and the link up first.
-    if (!fStarted || !fEnabled || !fOwner || !fLinkUp || !fInterface || !data ||
+    if (!isReady() || !fOwner || !fLinkUp || !data ||
         len == 0 || len > 65536) {
         return;
     }
@@ -504,7 +518,7 @@ UInt32 TBNetController::outputPacket(mbuf_t m, void *param) {
         size_t l = mbuf_len(cur);
         if (l) totalLen += static_cast<uint32_t>(l);
     }
-    if (!fOwner || !fLinkUp || totalLen < 14 || totalLen > 65522) {
+    if (!isReady() || !fOwner || !fLinkUp || totalLen < 14 || totalLen > 65522) {
         freePacket(m);
         return kIOReturnOutputSuccess;
     }

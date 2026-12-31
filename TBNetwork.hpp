@@ -27,6 +27,8 @@ public:
     bool init(OSDictionary *dictionary = nullptr) override;
     void free() override;
     bool start(IOService *provider) override;
+    IOReturn registerWithPolicyMaker(IOService *policy) override;
+    IOReturn setPowerState(unsigned long state,IOService *device) override;
     void stop(IOService *provider) override;
     bool configureInterface(IONetworkInterface *interface) override;
 
@@ -56,7 +58,9 @@ public:
     // Only after enable() has run is the kernel's mbuf/cluster cache and the
     // interface input queue fully initialized; allocating mbufs earlier on a
     // cold boot faults inside mbuf_allocpacket()/_m_mclfree().
-    bool isReady() const { return fStarted && fInterface != nullptr && fEnabled; }
+    bool isStarted() const {return fStarted && fInterface;}
+    bool isReady() const { return isStarted() && fEnabled && powered(); }
+    bool powered() const {return __atomic_load_n(&fPowered,__ATOMIC_ACQUIRE);}
     bool isEnabled() const { return fEnabled; }
 
 private:
@@ -70,6 +74,7 @@ private:
     char fLocation[16];
     bool fLinkUp;
     bool fStarted;
+    bool fPowered=true;
     bool fEnabled;
     bool fTsoBridgeSynced;
     uint64_t fEnabledUptime;

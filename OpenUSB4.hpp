@@ -56,6 +56,7 @@ struct USB4PortSlot {
     uint8_t      receptacleId;   // 1-based USB-C / TB4 receptacle ID (1 or 2)
     uint8_t      lastLaneState;  // Last observed Lane 0 state
     bool         tunnelActive;   // True if PCIe tunnel currently established
+    bool         pciReady;       // Link + memory decode + live PCI service, independent of ownership
     bool         xdomainProbed;  // True if SW CM probed an inter-domain peer on this slot
     bool         xdomainActive;  // True if an active SW CM XDomain link is bound to this slot
     bool         ltrDirty;       // True if a downstream PCIe device sent LTR since last TRP reset
@@ -119,11 +120,69 @@ private:
     bool fPhoenixBusMaster = false;
     bool fPhoenixTunnel = false;
     bool fPhoenixPM = false;
+    unsigned topology69=0,ringOwner69=0;
+    struct Owner69 {
+        unsigned *slot;
+        explicit Owner69(unsigned *s):slot(s){if(s && __atomic_exchange_n(s,1u,__ATOMIC_ACQUIRE))slot=nullptr;}
+        ~Owner69(){if(slot)__atomic_store_n(slot,0u,__ATOMIC_RELEASE);}
+        Owner69(const Owner69&)=delete;
+    };
     bool fXY42D3 = false, fXY42Idle = false;
     phoenix::Path fPath = {};
-    bool phoenixPathIO(bool write,const phoenix::Path::Entry &e,unsigned i,uint32_t *words);
-    void phoenixUndo(bool pauseOnFailure);
-    void phoenixCheckBridge(USB4PortSlot *slot,bool rescan);
+    phoenix::Path fBranch={};
+    unsigned fBranchParent=0,fBranchRoute=0;
+    uint64_t fBranchIdentity=0;
+    bool fBranchGone=false,fBranchReady=false;
+    bool branchIO(bool write,const phoenix::Path::Entry &entry,unsigned i,uint32_t *data,bool sleep);
+    bool releaseBranch(bool sleep,bool departed);
+    void connectBranch(USB4PortSlot *,unsigned route,uint8_t lane,uint8_t cap,const USB4RouterProbe &);
+    phoenix::DmaPath fDmaPath={};
+    bool fOwnPid=false;
+    bool restoreDmaPath(bool sleep);
+    bool phoenixPathIO(bool write,const phoenix::Path::Entry &e,unsigned i,uint32_t *words,bool sleep=false);
+    bool phoenixUndo(bool sleep=false,bool departed=false);
+    bool phoenixCheckBridge(USB4PortSlot *slot,bool rescan);
+    bool pendingCleanup() const {return fBranch.written || fPath.written || fProtocol.pending() || fDisplay.pending();}
+    bool fDeparted=false, fControlHeld=false, fNetHeld=false;
+    unsigned fScanRetries=0;
+    bool fRebuilt=false;
+    bool fNetworkRequested=false;
+    IOWorkLoop *fWakeLoop=nullptr;
+    IOTimerEventSource *fWakeRetry=nullptr;
+    unsigned fWakeAttempts=0;
+    void cancelWakeRetry();
+    void scheduleWakeRetry();
+    static void wakeRetryFired(OSObject *,IOTimerEventSource *);
+    IOReturn wakePhoenix();
+    IOReturn setIntelPowerState(unsigned long);
+    bool fPreservedPCI=false, fAwaitRemoval=false;
+    enum class ChildState : uint8_t { unknown, empty, removing, live };
+    struct BridgeView {
+        ChildState state=ChildState::unknown;
+        uint16_t link=0xffff,vid=0,did=0;
+        uint8_t revision=0;
+        uint64_t entry=0;
+        bool bound=false;
+    };
+    BridgeView inspectBridge(USB4PortSlot *slot);
+    uint64_t fPreviousEntry=0,fLiveEntry=0;
+    uint64_t fRouterIdentity=0;
+    uint32_t fRouterModel=0;
+    unsigned fIdentityGeneration=0;
+    bool routerIdentity(USB4PortSlot *slot,bool establish);
+    void beginTopology();
+    void endTopology();
+    void recordStage(const char *stage,int result=0);
+    unsigned fStageIndex=0;
+    uint64_t fSleepDeadline=0;
+    bool recoverHeldDMA();
+    bool fWakeReconcile=false;
+    unsigned fPortGeneration=0;
+    void notePortEvent(bool unplug);
+    uint8_t fChildLimit=0, fChildUp=0;
+    void refreshChild(USB4PortSlot *slot);
+    void serviceProtocols(USB4PortSlot *slot);
+    void checkEnumeration(USB4PortSlot *slot);
     void unplugTunnel(USB4PortSlot *slot);
     IODMACommand *fPhoenixMaps[4] = {};
     IODMACommand *fPhoenixNetMaps[4] = {};
@@ -132,16 +191,17 @@ private:
     phoenix::Protocol fProtocol={}, fDisplay={};
     struct ProtocolIO {
         OpenUSB4 *owner;
+        bool sleep=false;
         bool operator()(bool write,phoenix::Reg r,uint32_t *words);
         void delay();
     };
-    void phoenixProtocolStop();
+    bool phoenixProtocolStop(bool sleep,bool departed);
     bool startPhoenix();
     bool phoenixReady();
     bool phoenixGrant();
     void phoenixClear();
     void phoenixMask();
-    void phoenixRelease();
+    void phoenixRelease(bool sleep=false);
     void phoenixBridge();
     uint32_t fHopCount;
     bool fForcePowerAsserted;
@@ -169,6 +229,32 @@ private:
     uint16_t fRxCons; // RX ring head: index of first NOT posted descriptor (ring_iowrite_cons: head)
     uint16_t fRxNext; // RX ring tail: index of first descriptor not yet consumed by host
     uint8_t  fCfgSeq;
+    unsigned stale70{0};
+    struct RequestTag {
+        uint64_t route;
+        uint32_t address;
+        uint8_t pdf,words,sender;
+    } fRequests[4]={};
+    uint8_t fReplyPort[3]={};
+    uint64_t fReplyRoute2=0;
+    unsigned fLateReplies=0,fReplyRejects=0;
+    void trackRequest(uint64_t route,uint32_t address,uint8_t pdf,uint8_t words);
+    bool acceptReply(uint8_t pdf,const uint32_t *packet,unsigned words,unsigned current);
+    bool cfgBudget(bool sleep,uint64_t begin,uint32_t timeout) const;
+    uint64_t fTransactionDeadline=0;
+    unsigned fNetworkEvent=0;
+    IONotifier *fPciNotify[3]={};
+    unsigned fPciEvent=0;
+    bool fPciWatching=false;
+    static bool pciEvent(void *,void *,IOService *,IONotifier *);
+    void watchPci();
+    void stopWatchingPci();
+    static IOReturn quiesceAction(OSObject *,void *,void *,void *,void *);
+    bool ringHeld70{false};
+    bool next70(uint8_t &seq){
+        for(unsigned n=0;n<4;++n){seq=(fCfgSeq++)&3u;if(!(stale70&(1u<<seq)))return true;}
+        return false;
+    }
     bool     fRingsStarted;
     bool     fUseZeroSof;
     bool     fIsDiscrete;
@@ -413,9 +499,9 @@ private:
     void handleAsyncPacket(uint8_t pdf, const uint32_t *beWords, uint32_t wordCount);
     bool cfgRead(uint64_t route, uint8_t space, uint8_t port, uint16_t offset,
                  uint8_t dwordCount, uint32_t *outHostDwords, uint32_t timeoutMs = 300,
-                 uint8_t *outRespPort = nullptr);
+                 uint8_t *outRespPort = nullptr,bool sleep69=false);
     bool cfgWrite(uint64_t route, uint8_t space, uint8_t port, uint16_t offset,
-                  uint8_t dwordCount, const uint32_t *hostDwords, uint32_t timeoutMs = 300);
+                  uint8_t dwordCount, const uint32_t *hostDwords, uint32_t timeoutMs = 300,bool sleep69=false);
 
     void dumpCapList(uint64_t route, uint8_t space, uint8_t port, uint8_t firstCap,
                      char *outBuf, size_t outBufLen,
@@ -431,7 +517,7 @@ private:
     bool unlockHostPort(uint8_t port);
     bool usb4PortReset(USB4PortSlot *slot);
     void usb4PortSetConfigured(USB4PortSlot *slot, bool configured);
-    void usb4PortSetXDomain(USB4PortSlot *slot, bool configured);
+    void usb4PortSetXDomain(USB4PortSlot *slot, bool configured,bool sleep=false);
     bool waitForRouterBit(uint64_t route, uint16_t regOff, uint32_t mask, uint32_t expected, uint32_t timeoutMs);
     uint8_t calcLaneCredits(uint64_t route, uint8_t lanePort, bool bonded);
     bool enableLaneBonding(USB4PortSlot *slot, uint64_t dsRoute,
@@ -445,7 +531,7 @@ private:
                        uint16_t nextHop, uint8_t outPort, bool enable,
                        bool isLaneIngress, uint8_t initialCredits,
                        bool ingressFc, bool egressFc);
-    bool deactivateHop(uint64_t route, uint8_t inPort, uint16_t inHop);
+    bool deactivateHop(uint64_t route, uint8_t inPort, uint16_t inHop,bool sleep=false);
     void discoverTRPBridges();
     bool trpHasPciChildren(USB4PortSlot *slot);
     void ensureTRPLtrEnabled();
@@ -453,7 +539,7 @@ private:
     bool findLiveTRPChildPciId(USB4PortSlot *slot, uint16_t *outVid, uint16_t *outDid, uint8_t *outRev);
     void shrinkEmptyTRPSubordinate(USB4PortSlot *excludeSlot);
     bool bringUpDownstreamPCIe(USB4PortSlot *slot);
-    void tearDownDownstreamPCIe(USB4PortSlot *slot);
+    void tearDownDownstreamPCIe(USB4PortSlot *slot,bool sleep=false);
 
     // Stage 6: Native macOS System Information (SPThunderboltReporter) topology reporting
     uint64_t readRouterUID(uint64_t route, uint16_t vid, uint16_t did, bool allowCfgRead = true);
@@ -529,7 +615,7 @@ private:
     void tbipBeginLoginWhenReady();
     void tbipComputeStableMac();
     bool createNetController();
-    void tbipTearDown(bool sendLogout);
+    void tbipTearDown(bool sendLogout,bool sleep=false);
     int  tbipPoll(int budget);
     void tbipReclaimTx();
     bool tbipSendLogoutRequest();
@@ -539,7 +625,7 @@ private:
     bool icmDisconnectXDomain();
     bool swCmApproveXDomain(uint16_t transmitPath, uint16_t transmitRing,
                             uint16_t receivePath, uint16_t receiveRing);
-    bool swCmDisconnectXDomain();
+    bool swCmDisconnectXDomain(bool sleep=false);
 
 public:
     uint64_t networkCapacity() const {return fPhoenix?40000000000ULL:80000000000ULL;}

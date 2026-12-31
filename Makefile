@@ -52,13 +52,13 @@ amd-lab: $(BIN)
 	codesign --force -s - build/PhoenixLab/OpenUSB4.kext
 	codesign --verify --strict build/PhoenixLab/OpenUSB4.kext
 
-build/OpenUSB4.o: OpenUSB4.cpp Phoenix.hpp PhoenixProtocol.hpp OpenUSB4.hpp USB4Regs.hpp TBReportNodes.hpp TBNetwork.hpp | build
+build/OpenUSB4.o: OpenUSB4.cpp Phoenix.hpp PhoenixProtocol.hpp OpenUSB4.hpp USB4Regs.hpp TBReportNodes.hpp TBNetwork.hpp edge.hpp idle.hpp router.hpp | build
 	clang++ $(CXXFLAGS) -c OpenUSB4.cpp -o $@
 
 build/XDomain.o: XDomain.cpp OpenUSB4.hpp Phoenix.hpp PhoenixProtocol.hpp USB4Regs.hpp TBNetwork.hpp | build
 	clang++ $(CXXFLAGS) -c XDomain.cpp -o $@
 
-build/TBNetwork.o: TBNetwork.cpp TBNetwork.hpp OpenUSB4.hpp | build
+build/TBNetwork.o: TBNetwork.cpp TBNetwork.hpp OpenUSB4.hpp Phoenix.hpp PhoenixProtocol.hpp USB4Regs.hpp | build
 	clang++ $(CXXFLAGS) -c TBNetwork.cpp -o $@
 
 build/TBReportNodes.o: TBReportNodes.cpp TBReportNodes.hpp USB4Regs.hpp | build
@@ -76,7 +76,12 @@ $(BIN): build/OpenUSB4.o build/XDomain.o build/TBNetwork.o build/TBReportNodes.o
 	clang++ $(LDFLAGS) build/OpenUSB4.o build/XDomain.o build/TBNetwork.o build/TBReportNodes.o build/BridgePrep.o build/OpenUSB4_info.o -o $(BIN)
 	@echo "Built $(KEXT) successfully."
 
-check: $(BIN)
+.PHONY: replay
+replay:
+	python3 replay.py
+
+check: amd-lab replay
+	plutil -lint build/PhoenixLab/OpenUSB4.kext/Contents/Info.plist
 	plutil -lint $(KEXT)/Contents/Info.plist
 	file $(BIN)
 	nm -u $(BIN)

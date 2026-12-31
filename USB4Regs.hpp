@@ -1,5 +1,6 @@
 #ifndef USB4_REGS_HPP
 #define USB4_REGS_HPP
+static inline bool usb4VersionIsUsb4(unsigned ver) {return (ver & 0xe0U)!=0;}
 
 #include <stdint.h>
 #include <stddef.h>

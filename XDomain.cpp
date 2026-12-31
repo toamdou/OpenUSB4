@@ -141,7 +141,7 @@ static void xdUuidStr(const uint8_t *u, char *out, size_t outLen) {
 void OpenUSB4::xdTimerThunk(OSObject *owner, IOTimerEventSource *sender) {
     (void)sender;
     OpenUSB4 *self = OSDynamicCast(OpenUSB4, owner);
-    if (self) {
+    if (self && !self->fSleeping) {
         self->xdomainTimerFired();
     }
 }
@@ -265,8 +265,9 @@ void OpenUSB4::tbipComputeStableMac() {
 }
 
 bool OpenUSB4::createNetController() {
+    if (fPhoenix && (fSleeping || !inPlane(gIOPowerPlane))) return false;
     if (fNetController) {
-        return true;
+        return fNetController->isStarted();
     }
     uint32_t locNum = 1U;
     if (fPCIDevice) {
@@ -309,9 +310,9 @@ bool OpenUSB4::createNetController() {
         setProperty("Stage7_NetController", "attach_failed");
         return false;
     }
-    c->registerService();
     fNetController = c;
     bool started = c->start(this);
+    if (started) c->registerService();
     if (fPhoenix && !started) {
         c->detach(this);
         OSSafeReleaseNULL(fNetController);
@@ -473,6 +474,15 @@ void OpenUSB4::xdomainOnDisconnect() {
 }
 
 void OpenUSB4::xdomainTimerFired() {
+    if (fPhoenix) {
+        if (fSleeping) return;
+        unsigned event=__atomic_exchange_n(&fNetworkEvent,0u,__ATOMIC_ACQ_REL);
+        if (event==1 && fXdUp && !fNetRingStarted) fTbipStartLoginPending=true;
+        if (event==2 && fXdUp) {
+            fTbipStartLoginPending=false;fTbipTearDownPending=true;
+            fTbipTearDownRearm=false;fTbipTearDownSendLogout=true;
+        }
+    }
     // Linux workqueue equivalents: disconnect_work (deferred teardown)
     if (fTbipTearDownPending) {
         bool sendLogout = fTbipTearDownSendLogout;
@@ -503,7 +513,7 @@ void OpenUSB4::xdomainTimerFired() {
     // even without a cable); fallback here if that failed.
     if (!fNetController) {
         (void)createNetController();
-    } else if (!fNetController->isReady()) {
+    } else if (!fNetController->isStarted() && !fPhoenix) {
         bool started = fNetController->start(this);
         setProperty("Stage7_NetController", started ? "started" : "start_failed");
     }
@@ -591,7 +601,7 @@ void OpenUSB4::xdomainTimerFired() {
         fTbipTxStallTicks = 0;
     }
     // Linux tbnet data path is interrupt/NAPI driven only - no timer polling.
-    if (fXdUp && fXdTimer) {
+    if (!fSleeping && fXdUp && fXdTimer) {
         fXdTimer->setTimeoutMS(300);
     }
 }
@@ -1281,7 +1291,7 @@ bool OpenUSB4::swCmApproveXDomain(uint16_t transmitPath, uint16_t transmitRing,
                                   uint16_t receivePath, uint16_t receiveRing) {
     uint8_t lanePort = static_cast<uint8_t>(fXdRoute & 0x3fULL);
     uint8_t nhiPort = fHostUpPort;
-    if (fPhoenix && (!fNetEnabled || fSleeping || fPath.written || fProtocol.used || fDisplay.used ||
+    if (fPhoenix && (!fNetEnabled || fSleeping || fDeparted || fDmaPath.used || pendingCleanup() ||
         !fPortCount || fXdRoute!=fPorts[0].lane0Port || transmitRing!=1 || receiveRing!=1)) return false;
     if (!fXdUp || lanePort == 0 || nhiPort == 0 || transmitRing == 0 || receiveRing == 0) {
         setProperty("Stage7_ApproveXDomain", "swcm_invalid_args");
@@ -1307,6 +1317,21 @@ bool OpenUSB4::swCmApproveXDomain(uint16_t transmitPath, uint16_t transmitRing,
                 rxCred = usable;
             }
         }
+    }
+    if (fPhoenix) {
+        unsigned available=phoenix::available(cs4,0);
+        if (available<USB4_MIN_DMA_CREDITS) {setRx0InterruptMask(true);return false;}
+        if (rxCred>available) rxCred=available;
+        auto io=[this](bool write,const phoenix::DmaPath::Hop &h,uint32_t *v){
+            return write?cfgWrite(0,kUSB4SpaceHops,uint8_t(h.port),uint16_t(h.offset),2,v,150)
+                        :cfgRead(0,kUSB4SpaceHops,uint8_t(h.port),uint16_t(h.offset),2,v,150);
+        };
+        bool ok=fDmaPath.program(io,lanePort,receivePath,receiveRing,nhiPort,rxCred) &&
+                fDmaPath.program(io,nhiPort,transmitRing,transmitPath,lanePort,0);
+        if (!ok) restoreDmaPath(false);
+        setRx0InterruptMask(true);
+        setProperty("Stage7_ApproveXDomain",ok?"swcm_verified":"swcm_failed");
+        return ok;
     }
     if (rxCred < USB4_MIN_DMA_CREDITS) rxCred = USB4_MIN_DMA_CREDITS;
     if (rxCred > 64U) rxCred = 64U;
@@ -1350,7 +1375,18 @@ bool OpenUSB4::swCmApproveXDomain(uint16_t transmitPath, uint16_t transmitRing,
     return true;
 }
 
-bool OpenUSB4::swCmDisconnectXDomain() {
+bool OpenUSB4::restoreDmaPath(bool sleep) {
+    bool ok=fDmaPath.restore([this,sleep](bool write,const phoenix::DmaPath::Hop &h,uint32_t *v){
+        return write?cfgWrite(0,kUSB4SpaceHops,uint8_t(h.port),uint16_t(h.offset),2,v,sleep?30:150,sleep)
+                    :cfgRead(0,kUSB4SpaceHops,uint8_t(h.port),uint16_t(h.offset),2,v,sleep?30:150,nullptr,sleep);
+    });
+    fTbipPathTeardownFailed=!ok;
+    setProperty("Stage7_PathTeardown",ok?"verified":"pending");
+    return ok;
+}
+
+bool OpenUSB4::swCmDisconnectXDomain(bool sleep) {
+    if (fPhoenix) return restoreDmaPath(sleep);
     uint8_t lanePort = static_cast<uint8_t>(fXdRoute & 0x3fULL);
     uint8_t nhiPort = fHostUpPort;
     if (!fRingsStarted || lanePort == 0 || nhiPort == 0) {
@@ -1364,10 +1400,10 @@ bool OpenUSB4::swCmDisconnectXDomain() {
         setRx0InterruptMask(false);
     }
 
-    bool txOk = deactivateHop(0, nhiPort, NET_TX_RING_HOP);
+    bool txOk = deactivateHop(0, nhiPort, NET_TX_RING_HOP,sleep);
     bool rxOk = true;
     if (fTbipRemoteTxPath != 0) {
-        rxOk = deactivateHop(0, lanePort, static_cast<uint16_t>(fTbipRemoteTxPath));
+        rxOk = deactivateHop(0, lanePort, static_cast<uint16_t>(fTbipRemoteTxPath),sleep);
     }
 
     if (unmask) {
@@ -1402,7 +1438,7 @@ bool OpenUSB4::tbipEnablePaths() {
 }
 
 bool OpenUSB4::tbipStartRings() {
-    if (fPhoenix && (!fPhoenixOwned || fHopCount!=3 || fSleeping || !fNetEnabled ||
+    if (fPhoenix && (fNetHeld || !fPhoenixOwned || fHopCount!=3 || fSleeping || !fNetEnabled ||
         !phoenix::ringsIdle(readMMIO32(NHI_REG_TX_OPTIONS_BASE+32),readMMIO32(NHI_REG_RX_OPTIONS_BASE+32)))) return false;
     if (!fBar0Base || !fHopCount || fHopCount > 64) {
         char d[128];
@@ -1597,6 +1633,7 @@ fail:
 }
 
 void OpenUSB4::tbipReleaseDmaBuffers() {
+    if (fPhoenix && (fNetHeld || fNetRingStarted)) return;
     for (auto &cmd:fPhoenixNetMaps) if(cmd) {cmd->clearMemoryDescriptor();OSSafeReleaseNULL(cmd);}
     if (fNetTxRingDescMem) { fNetTxRingDescMem->complete(kIODirectionInOut); OSSafeReleaseNULL(fNetTxRingDescMem); }
     if (fNetRxRingDescMem) { fNetRxRingDescMem->complete(kIODirectionInOut); OSSafeReleaseNULL(fNetRxRingDescMem); }
@@ -1618,11 +1655,26 @@ void OpenUSB4::tbipStopRings() {
         fNetPollTimer->cancelTimeout();
     }
     if (fPhoenix && fNetLock) IOLockLock(fNetLock);
+    if (fPhoenix && fNetRingStarted && (!fBar0Base || !fPCIDevice || fPCIDevice->isInactive())) {
+        fNetHeld=true;
+        fNetRingStarted=false;
+    }
     if (fNetRingStarted && fBar0Base) {
         const uint32_t txRingOff = NHI_REG_TX_RING_BASE + NET_TX_RING_HOP * 16U;
         const uint32_t rxRingOff = NHI_REG_RX_RING_BASE + NET_RX_RING_HOP * 16U;
         writeMMIO32(NHI_REG_TX_OPTIONS_BASE + NET_TX_RING_HOP * 32U, 0);
         writeMMIO32(NHI_REG_RX_OPTIONS_BASE + NET_RX_RING_HOP * 32U, 0);
+        if (fPhoenix) {
+            const auto tx=readMMIO32(NHI_REG_TX_OPTIONS_BASE+NET_TX_RING_HOP*32U);
+            const auto rx=readMMIO32(NHI_REG_RX_OPTIONS_BASE+NET_RX_RING_HOP*32U);
+            fNetHeld=tx==~0u || rx==~0u || !phoenix::ringsIdle(tx,rx);
+            if (fNetHeld) {
+                fNetRingStarted=false;
+                if (fNetLock) IOLockUnlock(fNetLock);
+                setProperty("AMDDMAState","network-held");
+                return;
+            }
+        }
         // Linux tb_ring_stop(): disable options, then drop the DMA ring
         // base/size/head registers so a reused ring is cleanly reinitialized
         // after sleep/wake or peer reconnect.
@@ -1859,7 +1911,7 @@ void OpenUSB4::tbipMaybeConnect() {
 }
 
 // Linux tbnet_tear_down(): disable paths BEFORE stopping rings/freeing buffers
-void OpenUSB4::tbipTearDown(bool sendLogout) {
+void OpenUSB4::tbipTearDown(bool sendLogout,bool sleep) {
     fTbipAcceptLogin = false;
     fTbipLoginWorkArmed = false;
     fTbipLoginPending = false;
@@ -1880,7 +1932,7 @@ void OpenUSB4::tbipTearDown(bool sendLogout) {
             if (fIcmMode) {
                 (void)icmDisconnectXDomain(); // tb_xdomain_disable_paths() FIRST
             } else {
-                (void)swCmDisconnectXDomain();
+                (void)swCmDisconnectXDomain(sleep);
             }
         }
         tbipStopRings();
@@ -2335,7 +2387,7 @@ int OpenUSB4::tbipPoll(int budget) {
 // IOKit equivalent of Linux NAPI softirq poll + tb_ring_poll_complete()
 void OpenUSB4::netPollThunk(OSObject *owner, IOTimerEventSource *sender) {
     OpenUSB4 *self = OSDynamicCast(OpenUSB4, owner);
-    if (!self || !self->fNetRingStarted) {
+    if (!self || self->fSleeping || !self->fNetRingStarted) {
         return;
     }
     int frames = self->tbipPoll(64);
@@ -2360,13 +2412,14 @@ void OpenUSB4::netPollThunk(OSObject *owner, IOTimerEventSource *sender) {
             more = true;
         }
     }
-    if (more && self->fNetPollTimer) {
+    if (more && !self->fSleeping && self->fNetPollTimer) {
         self->fNetPollTimer->setTimeoutMS(0);
     }
     (void)sender;
 }
 
 void OpenUSB4::tbipNetControllerStopping() {
+    if (fPhoenix) {tbipNetControllerDisabled();return;}
     tbipStop();
 }
 
@@ -2374,6 +2427,8 @@ void OpenUSB4::tbipNetControllerStopping() {
 // equivalent of Linux netdev open. Cold-boot XDomain connect/login is now
 // deferred to this point; also called on re-enable to resume a pending login.
 void OpenUSB4::tbipNetControllerEnabled() {
+    if (__atomic_load_n(&fSleeping,__ATOMIC_ACQUIRE)) return;
+    if (fPhoenix) {__atomic_store_n(&fNetworkEvent,1u,__ATOMIC_RELEASE);return;}
     // enable() may run on the IONetworkInterface/controller workloop rather
     // than the OpenUSB4 workloop; only record the event here. xdomainTimerFired
     // (already periodic while fXdUp) starts the deferred login on the OpenUSB4
@@ -2385,6 +2440,8 @@ void OpenUSB4::tbipNetControllerEnabled() {
 }
 
 void OpenUSB4::tbipNetControllerDisabled() {
+    if (__atomic_load_n(&fSleeping,__ATOMIC_ACQUIRE)) return;
+    if (fPhoenix) {__atomic_store_n(&fNetworkEvent,2u,__ATOMIC_RELEASE);return;}
     setProperty("Stage7_NetEnableGate", "disabled");
     if (fXdUp && (fNetRingStarted || fTbipLoginSent || fTbipLoginWorkArmed)) {
         fTbipAcceptLogin = false;

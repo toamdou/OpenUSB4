@@ -1,5 +1,7 @@
 # OpenUSB4 · 星耀 14 AMD Phoenix
 
+[R72 源码与验收范围](验收说明.md) · 配套平台驱动位于 `idle/`。下方 1.0 离线包仍为历史版本。
+
 [下载 OpenUSB4 0.12.0 · R42 ZIP](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/releases/download/1.0/Xingyao14-USB4-R48-Offline-1.0.zip) · [安装与回退](Tahoe/README.md) · [星耀整机索引](https://github.com/toamdou/xingyao14-macos-tahoe)
 
 **离线安装** · 完整解压 Release 的 Offline ZIP，双击包内 `Install.command`，授权一次即可。无需联网、开发工具或预装 Python。仓库根目录脚本仅接受同目录的离线 ZIP。
@@ -19,3 +21,23 @@ P916F-HPT-R，Ryzen 7 H 255，子系统 `1d05:e005`。两路 NHI 为 `1022:1668`
 实机识别双 NHI、双网络控制器与雷雳桥。WD19TB 冷启动记录来自前一版。R42 在训练和低功耗链路状态保留隧道，断开后仅对链路已断且仍有子设备的本地桥请求重新扫描。扫描请求返回成功不代表设备已移除。热插拔与睡眠恢复仍需实测。
 
 开发者在配有 macOS SDK 的环境运行 `make amd-lab`，输出 `build/PhoenixLab/OpenUSB4.kext`。发行基于 OpenUSB4，许可见 [LICENSE](LICENSE)。
+
+## 星耀 14 + Dell WD19TB 真机截图
+
+来自 2026-12-28 的 R11 实测（提交 `80237d2`）。这些截图记录当时的连接情况，R72 仍待实机验收。
+
+### Titan Ridge 雷雳 3 已连接，最高 40 Gb/s
+
+![Titan Ridge 雷雳 3 已连接，最高 40 Gb/s](screenshots/r11-thunderbolt-titan-ridge.png)
+
+### USB 设备树与 10 Gb/s 集线器
+
+![USB 设备树与 10 Gb/s 集线器](screenshots/r11-usb-dock-tree.png)
+
+### Realtek 8153 USB 千兆网卡 en5
+
+![Realtek 8153 USB 千兆网卡 en5](screenshots/r11-ethernet-realtek8153-en5.png)
+
+### 网络设置中的 USB LAN 已连接
+
+![网络设置中的 USB LAN 已连接](screenshots/r11-network-usb-lan-connected.png)

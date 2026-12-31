@@ -39,7 +39,9 @@ struct Protocol {
     unsigned used;
     Adapter host,device;
     uint8_t lane,up,wire;
-    bool dp,resource,bwSaved;
+    bool dp,resource,bwSaved,bwRequest;
+    uint32_t pendingOp;
+    unsigned dpLimit,dpUnits;
     uint32_t allocation,scale;
     static constexpr uint32_t high=1u<<31;
 
@@ -65,17 +67,47 @@ struct Protocol {
     template<class IO> bool dpOp(IO &io,uint32_t op) {
         Reg cmd={0,0,26,kUSB4SpaceSwitch},meta={0,0,25,kUSB4SpaceSwitch};
         uint32_t p=host.port,v=high|op;
-        if (!wait(io,cmd,high,0,20) || !io(true,meta,&p) || !io(true,cmd,&v)) return false;
-        if (op==0x11) resource=true;
+        if (!wait(io,cmd,high,0,20) || !io(true,meta,&p)) return false;
+        if (op==0x11 || op==0x12) pendingOp=op;
+        if (!io(true,cmd,&v)) return false;
         if (!wait(io,cmd,high,0,100) || !io(false,cmd,&v)) return false;
-        if (op==0x11 && (v&0xffff)==op && (v&0x7f000000u)) resource=false;
-        return !(v&0x7f000000u) && (v&0xffff)==op;
+        if ((v&0xffff)!=op || (v&high)) return false;
+        pendingOp=0;
+        if (v&0x7f000000u) return false;
+        if (op==0x11 || op==0x12) resource=op==0x11;
+        return true;
+    }
+    template<class IO> bool reconcileOp(IO &io) {
+        if (!pendingOp) return true;
+        Reg cmd={0,0,26,kUSB4SpaceSwitch};uint32_t v=0;
+        if (!io(false,cmd,&v) || (v&high)) return false;
+        // Allocation always follows a completed query on the same adapter.
+        // If TX failed before submission the last completed op is still QUERY.
+        if (pendingOp==0x11 && (v&0x7fffffff)==0x10 && !resource) {
+            pendingOp=0;return true;
+        }
+        if ((v&0xffff)!=pendingOp) return false;
+        if (!(v&0x7f000000u)) resource=pendingOp==0x11;
+        pendingOp=0;
+        return true;
+    }
+    template<class IO> bool releaseBandwidthRequest(IO &io) {
+        if (!bwRequest) return true;
+        auto req=host.at(0,2);uint32_t value=0;
+        if (!io(false,req,&value) || value==~0u) return false;
+        if (value&high) {
+            value&=~high;
+            if (!io(true,req,&value)) return false;
+        }
+        if (!wait(io,host.at(0,1),high,0,150)) return false;
+        bwRequest=false;return true;
     }
     template<class IO> bool bandwidth(IO &io,bool restore,bool bonded) {
         Reg req=host.at(0,2),ack=host.at(0,1),sc=host.at(0,3);
         uint32_t v=0,consumed=0,s=0;
         if (!io(false,req,&v) || (v&high) || !io(false,sc,&s) || (s&63)>15) return false;
         uint32_t request=v|high;
+        bwRequest=true;
         bool ok=io(true,req,&request) && wait(io,ack,high,high,150) && io(false,ack,&consumed);
         if (ok) {
             uint32_t target=allocation,shift=scale;
@@ -96,9 +128,7 @@ struct Protocol {
             if (ok) ok=io(true,sc,&shift) && io(true,req,&next) && io(false,req,&back) &&
                 !((back^next)&0xffffff);
         }
-        uint32_t clear=v;
-        if (io(false,req,&clear)) clear&=~high; else {clear=v;ok=false;}
-        return io(true,req,&clear) && wait(io,ack,high,0,150) && ok;
+        return releaseBandwidthRequest(io) && ok;
     }
     template<class IO> bool hop(IO &io,uint8_t route,uint8_t in,uint8_t out,bool sink,bool video,unsigned credits) {
         uint8_t id=video?9:8;
@@ -107,12 +137,38 @@ struct Protocol {
         usb4BuildHopEntryEx(words,sink?id:link,out,true,true,uint8_t(credits),video?1:dp?2:3,dp?1:2,!video,!video&&!sink);
         return change(io,{route,in,uint16_t((sink?link:id)*2),kUSB4SpaceHops,2},0x80ffffff,words[0],0x0f00070f,words[1]);
     }
+    // One DP IN per NHI. Use 250 Mb/s units and the smaller endpoint's
+    // encoded payload. Do not claim bandwidth already owned by another CM.
+    template<class IO> bool allocateDP(IO &io,unsigned units) {
+        if (!dpLimit || units>dpLimit) return false;
+        uint32_t status=0,control=0;
+        if (!io(false,host.at(0,6),&status) || status==~0u ||
+            !io(false,host.at(0,2),&control) || control==~0u || !(control&(1u<<20))) return false;
+        status=(status&0xffffffu)|(units<<24);
+        if (!io(true,host.at(0,6),&status)) return false;
+        control|=1u<<10;
+        bool set=io(true,host.at(0,2),&control);
+        control&=~(1u<<10);
+        if (!io(true,host.at(0,2),&control) || !set || !wait(io,host.at(0,8),high,0,50)) return false;
+        if (!io(false,host.at(0,6),&status) || (status>>24)!=units) return false;
+        dpUnits=units;return true;
+    }
+    template<class IO> bool serviceDP(IO &io) {
+        if (!dpLimit) return true;
+        uint32_t request=0;
+        if (!io(false,host.at(0,8),&request) || request==~0u) return false;
+        if ((request&0xc0000000u)!=0xc0000000u) return true;
+        unsigned wanted=request&255;
+        // Acknowledge an over-budget request with the previous grant.
+        return allocateDP(io,wanted<=dpLimit?wanted:dpUnits);
+    }
     template<class IO> bool start(IO &io,Adapter src,Adapter dst,uint8_t down,uint8_t upstream,
-                                  uint8_t portCap,bool display,bool bonded,uint8_t link=8,unsigned reserved=0,bool shared=false) {
-        if (used || resource || bwSaved || !src.port || !dst.port || !src.cap || !dst.cap ||
+                                  uint8_t portCap,bool display,bool bonded,uint8_t link=8,unsigned reserved=0,bool shared=false,bool dynamic=false) {
+        if (pending() || !src.port || !dst.port || !src.cap || !dst.cap ||
             !portCap || !down || !upstream || down==src.port || upstream==dst.port) return false;
         if(link<8 || link>254) return false;
         host=src;device=dst;lane=down;up=upstream;dp=display;wire=link;
+        dpLimit=dpUnits=0;
         uint32_t a=0,b=0;
         if (!io(false,host.at(0),&a) || !io(false,device.at(lane),&b) || ((a|b)&(dp?0xc0000000u:high))) return false;
         Reg configured={0,lane,uint16_t(portCap+USB4_PORT_CS_19)};
@@ -130,10 +186,24 @@ struct Protocol {
             a|=3u<<25;
             if (!io(true,hs,&a) || !wait(io,hs,1u<<25,0,300) || !io(false,host.at(0,4),&a) ||
                 !io(false,device.at(lane,4),&b) || !a || !b || a==~0u || b==~0u) return false;
-            // Legacy DP bandwidth mode. Limit the sink to HBR2 on a bonded Gen3 link.
-            if (!bonded || ((b>>12)&7)>2 || ((b>>8)&15)>3) return false;
-            b&=~((7u<<17)|(1u<<28));
-            if (((b>>8)&15)>2) b=(b&~0xf00u)|0x200;
+            if (!bonded || ((b>>12)&7)>2 || ((b>>8)&15)>3 || ((a>>12)&7)>2 || ((a>>8)&15)>3) return false;
+            unsigned rate=(a>>8)&15,lanes=(a>>12)&7;
+            if (((b>>8)&15)<rate) rate=(b>>8)&15;
+            if (((b>>12)&7)<lanes) lanes=(b>>12)&7;
+            dynamic=dynamic && (a&(1u<<28)) && !shared && !reserved;
+            if (dynamic) {
+                constexpr unsigned rates[]={1620,2700,5400,8100};
+                dpLimit=(rates[rate]*(1u<<lanes)*8+2499)/2500;
+                uint32_t cs=0,st=0;
+                if (!io(false,host.at(0,2),&cs) || (cs&0x100400u) || !io(false,host.at(0,6),&st) || (st>>24)) return false;
+                if (!change(io,host.at(0,2),0xff10ff87u,(dpLimit<<24)|(1u<<20)|(1u<<13)|(rate<<7)|lanes) ||
+                    !change(io,host.at(0,6),0xff000000u,0) || !allocateDP(io,0)) return false;
+            } else {
+                if (rate>2) rate=2;
+                a&=~(1u<<28);b&=~(1u<<28);
+            }
+            a=(a&~0xe7f00u)|(lanes<<12)|(rate<<8);
+            b=(b&~0xe7f00u)|(lanes<<12)|(rate<<8);
             if (!change(io,device.at(lane,5),~0u,a) || !change(io,host.at(0,5),~0u,b)) return false;
             // USB4 only allows NFC allocation on the ingress lane adapter.
             Reg r={lane,up,4};
@@ -159,21 +229,34 @@ struct Protocol {
             if (!change(io,r,0xc0000000u,0xc0000000u)) return false;
             if (!dp) log[used-1].old[0]|=1u<<30;
         }
-        return (shared || change(io,configured,USB4_PORT_CS_19_PC,USB4_PORT_CS_19_PC)) &&
-            (!dp || wait(io,host.at(0,7),high,high,500));
-    }
-    template<class IO> bool stop(IO &io) {
-        bool ok=true;
-        while(used) {
-            auto &c=log[--used];uint32_t v[2]={};
-            if (!io(false,c.reg,v) || v[0]==~0u) {ok=false;continue;}
-            for(unsigned i=0;i<c.reg.count;i++) v[i]=(v[i]&~c.mask[i])|(c.old[i]&c.mask[i]);
-            if (!io(true,c.reg,v)) ok=false;
+        if (!shared && !change(io,configured,USB4_PORT_CS_19_PC,USB4_PORT_CS_19_PC)) return false;
+        if (!dp) return true;
+        for (unsigned i=0;i<500;i++) {
+            uint32_t common=0;
+            if (!serviceDP(io) || !io(false,host.at(0,7),&common) || common==~0u) return false;
+            if (common&high) return true;
+            io.delay();
         }
-        if (bwSaved && !bandwidth(io,true,false)) ok=false;
-        if (resource && !dpOp(io,0x12)) ok=false;
-        bwSaved=resource=false;
-        return ok;
+        return false;
+    }
+    bool pending() const { return used || bwSaved || bwRequest || resource || pendingOp; }
+    template<class IO> bool stop(IO &io,bool departed=false) {
+        if (!reconcileOp(io) || !releaseBandwidthRequest(io)) return false;
+        while(used) {
+            auto &c=log[used-1];uint32_t v[2]={};
+            if (departed && c.reg.route) {--used;continue;}
+            if (!io(false,c.reg,v) || v[0]==~0u) return false;
+            for(unsigned i=0;i<c.reg.count;i++) v[i]=(v[i]&~c.mask[i])|(c.old[i]&c.mask[i]);
+            uint32_t back[2]={};
+            if (!io(true,c.reg,v) || !io(false,c.reg,back) || back[0]==~0u) return false;
+            for (unsigned i=0;i<c.reg.count;i++) if ((back[i]^v[i])&c.mask[i]) return false;
+            --used;
+        }
+        if (bwSaved && !bandwidth(io,true,false)) return false;
+        bwSaved=false;
+        if (resource && !dpOp(io,0x12)) return false;
+        resource=false;dpLimit=dpUnits=0;
+        return true;
     }
 };
 }

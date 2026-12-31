@@ -381,7 +381,8 @@ static void scanBusForMapleRidge(IORegistryEntry *acpiRoot, uint8_t bus,
     }
 }
 
-static bool amdPhoenixNhiPresent() {
+static unsigned amdPhoenixNhiMask() {
+    unsigned present=0;
     // Same identification as phoenix::match() in Phoenix.hpp, read from raw
     // config space (no IOPCIDevice exists yet at BridgePrep time). NHI0/NHI1
     // sit behind the GP19 bridge on Phoenix (secondary bus 0xc3 on P916F),
@@ -404,10 +405,10 @@ static bool amdPhoenixNhiPresent() {
             if (pciCfgRead32(static_cast<uint8_t>(bus), 0, fn, 0x2c) != kAmdNhiSubsystem) {
                 continue;
             }
-            return true;
+            present |= 1u << (fn-5);
         }
     }
-    return false;
+    return present;
 }
 
 static void injectAmdSwusDT(IORegistryEntry *acpiRoot, uint8_t rpDev, uint8_t rpFn,
@@ -473,7 +474,7 @@ static void injectAmdSwusDT(IORegistryEntry *acpiRoot, uint8_t rpDev, uint8_t rp
           rpDev, rpFn);
 }
 
-static void scanBusForAmdUsb4(IORegistryEntry *acpiRoot, uint8_t bus,
+static void scanBusForAmdUsb4(IORegistryEntry *acpiRoot, uint8_t bus,unsigned present,
                               BridgePrepStats *stats) {
     // The Titan Ridge device behind GPxx only appears after OpenUSB4
     // activates the PCIe tunnel, so SWUS cannot be probed via config space
@@ -504,7 +505,8 @@ static void scanBusForAmdUsb4(IORegistryEntry *acpiRoot, uint8_t bus,
             if (findPciePortType(bus, dev, fn) != 0x4U) { // PCIe Root Port
                 continue;
             }
-            injectAmdSwusDT(acpiRoot, dev, fn, stats);
+            if (bus==0 && fn==1 && (dev==3 || dev==4) && (present & (1u<<(dev-3))))
+                injectAmdSwusDT(acpiRoot, dev, fn, stats);
         }
     }
 }
@@ -558,8 +560,8 @@ IOService *OpenUSB4BridgePrep::probe(IOService *provider, SInt32 * /*score*/) {
     stats.lastXhciDsb = -1;
 
     scanBusForMapleRidge(provider, static_cast<uint8_t>(bbn), path, 0, visitedBus, &stats);
-    if (amdPhoenixNhiPresent()) {
-        scanBusForAmdUsb4(provider, static_cast<uint8_t>(bbn), &stats);
+    if (auto present=amdPhoenixNhiMask()) {
+        scanBusForAmdUsb4(provider, static_cast<uint8_t>(bbn), present, &stats);
     }
 
     char diag[224];
