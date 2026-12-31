@@ -41,7 +41,8 @@ struct Protocol {
     uint8_t lane,up,wire;
     bool dp,resource,bwSaved,bwRequest;
     uint32_t pendingOp;
-    unsigned dpLimit,dpUnits;
+    unsigned dpLimit,dpUnits,dpPendingUnits;
+    bool dpWaiting;
     uint32_t allocation,scale;
     static constexpr uint32_t high=1u<<31;
 
@@ -69,7 +70,10 @@ struct Protocol {
         uint32_t p=host.port,v=high|op;
         if (!wait(io,cmd,high,0,20) || !io(true,meta,&p)) return false;
         if (op==0x11 || op==0x12) pendingOp=op;
-        if (!io(true,cmd,&v)) return false;
+        if (!io(true,cmd,&v)) {
+            if (!io.submitted) pendingOp=0;
+            return false;
+        }
         if (!wait(io,cmd,high,0,100) || !io(false,cmd,&v)) return false;
         if ((v&0xffff)!=op || (v&high)) return false;
         pendingOp=0;
@@ -81,11 +85,6 @@ struct Protocol {
         if (!pendingOp) return true;
         Reg cmd={0,0,26,kUSB4SpaceSwitch};uint32_t v=0;
         if (!io(false,cmd,&v) || (v&high)) return false;
-        // Allocation always follows a completed query on the same adapter.
-        // If TX failed before submission the last completed op is still QUERY.
-        if (pendingOp==0x11 && (v&0x7fffffff)==0x10 && !resource) {
-            pendingOp=0;return true;
-        }
         if ((v&0xffff)!=pendingOp) return false;
         if (!(v&0x7f000000u)) resource=pendingOp==0x11;
         pendingOp=0;
@@ -147,14 +146,29 @@ struct Protocol {
         status=(status&0xffffffu)|(units<<24);
         if (!io(true,host.at(0,6),&status)) return false;
         control|=1u<<10;
-        bool set=io(true,host.at(0,2),&control);
-        control&=~(1u<<10);
-        if (!io(true,host.at(0,2),&control) || !set || !wait(io,host.at(0,8),high,0,50)) return false;
+        if (!io(true,host.at(0,2),&control)) {
+            if (io.submitted) {dpWaiting=true;dpPendingUnits=units;}
+            return false;
+        }
+        dpWaiting=true;dpPendingUnits=units;
+        return finishDP(io);
+    }
+    template<class IO> bool finishDP(IO &io) {
+        if (!dpWaiting) return true;
+        if (!wait(io,host.at(0,8),high,0,50)) return false;
+        uint32_t cs=0;
+        if (!io(false,host.at(0,2),&cs) || cs==~0u) return false;
+        if (cs&(1u<<10)) {
+            cs&=~(1u<<10);
+            if (!io(true,host.at(0,2),&cs) || !io(false,host.at(0,2),&cs) || (cs&(1u<<10))) return false;
+        }
+        uint32_t status=0;unsigned units=dpPendingUnits;
         if (!io(false,host.at(0,6),&status) || (status>>24)!=units) return false;
-        dpUnits=units;return true;
+        dpWaiting=false;dpUnits=units;return true;
     }
     template<class IO> bool serviceDP(IO &io) {
         if (!dpLimit) return true;
+        if (dpWaiting) return finishDP(io);
         uint32_t request=0;
         if (!io(false,host.at(0,8),&request) || request==~0u) return false;
         if ((request&0xc0000000u)!=0xc0000000u) return true;
@@ -241,6 +255,14 @@ struct Protocol {
     }
     bool pending() const { return used || bwSaved || bwRequest || resource || pendingOp; }
     template<class IO> bool stop(IO &io,bool departed=false) {
+        if (dpWaiting && !departed && !finishDP(io)) return false;
+        if (dpWaiting && departed) {
+            uint32_t cs=0;
+            if (!io(false,host.at(0,2),&cs) || cs==~0u) return false;
+            cs&=~(1u<<10);
+            if (!io(true,host.at(0,2),&cs) || !io(false,host.at(0,2),&cs) || (cs&(1u<<10))) return false;
+            dpWaiting=false;
+        }
         if (!reconcileOp(io) || !releaseBandwidthRequest(io)) return false;
         while(used) {
             auto &c=log[used-1];uint32_t v[2]={};
@@ -255,7 +277,7 @@ struct Protocol {
         if (bwSaved && !bandwidth(io,true,false)) return false;
         bwSaved=false;
         if (resource && !dpOp(io,0x12)) return false;
-        resource=false;dpLimit=dpUnits=0;
+        resource=false;dpWaiting=false;dpLimit=dpUnits=0;
         return true;
     }
 };

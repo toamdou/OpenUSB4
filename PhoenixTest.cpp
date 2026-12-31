@@ -7,13 +7,16 @@
 struct Mock {
     std::map<unsigned,uint32_t> regs;
     unsigned calls=0,fail=0;
-    bool allocated=false,stall=false;
-    void delay() {}
+    bool allocated=false,stall=false,submitted=false;
+    bool delayedDR=false;
+    void delay() { if (delayedDR && (at({0,6,34})&1024)) at({0,6,40})&=~(1u<<31); }
     uint32_t &at(phoenix::Reg r) {
         return regs[(unsigned(r.route)<<24)|(unsigned(r.port)<<18)|(unsigned(r.space)<<16)|r.off];
     }
     bool operator()(bool write,phoenix::Reg r,uint32_t *v) {
+        submitted=false;
         if (++calls==fail) return false;
+        submitted=write;
         for(unsigned i=0;i<r.count;i++,r.off++) {
             if (!write) {v[i]=at(r);continue;}
             at(r)=v[i];
@@ -45,7 +48,7 @@ static void protocols(bool dp) {
     assert((good.at({1,2,18,kUSB4SpaceHops})>>31)==unsigned(dp));
     assert(good.allocated==dp);
     assert(path.stop(good) && !good.allocated && !path.used);
-    for (unsigned fail=1;fail<=3;fail++) {
+    for (unsigned fail=1;fail<=good.calls-calls;fail++) {
         Mock m;phoenix::Protocol p={};
         assert(start(p,m));
         m.fail=m.calls+fail;
@@ -69,6 +72,10 @@ static void protocols(bool dp) {
 }
 static void dock() {
     using namespace phoenix;
+    assert(usb4Cmuv(0x20,0)==16 && usb4Cmuv(0x40,0)==32 && usb4Cmuv(0x10,0x5700)==0x57);
+    Mock sink; Protocol dpOnly={};dpOnly.host={6,32};dpOnly.dpLimit=32;
+    sink.at({0,6,34})=1u<<20;sink.at({0,6,40})=0xc0000008u;sink.delayedDR=true;
+    assert(dpOnly.serviceDP(sink) && dpOnly.dpUnits==8 && !(sink.at({0,6,34})&1024));
     assert(primaryLane(true,2,0xc0) && !primaryLane(true,3,0));
     assert(primaryLane(false,3,0) && !primaryLane(false,2,0));
     assert(available(64<<20|12,33)==17 && !available(46<<20|12,33));

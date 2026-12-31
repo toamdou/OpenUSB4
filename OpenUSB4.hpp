@@ -180,6 +180,13 @@ private:
     unsigned fPortGeneration=0;
     void notePortEvent(bool unplug);
     uint8_t fChildLimit=0, fChildUp=0;
+    struct PciPlan {unsigned generation,lane,host,hc,uc,up,device,dc,reserved,goal;} fPlan{};
+    bool fRetryPCI=false,fRollbackPCI=false;
+    unsigned fPciRetries=0;
+    unsigned fSubmitted=0,fRingRestarts=0;
+    uint64_t fSentAt[4]={};
+    bool recoverSequences();
+    uint32_t drainOwned();
     void refreshChild(USB4PortSlot *slot);
     void serviceProtocols(USB4PortSlot *slot);
     void checkEnumeration(USB4PortSlot *slot);
@@ -192,6 +199,7 @@ private:
     struct ProtocolIO {
         OpenUSB4 *owner;
         bool sleep=false;
+        bool submitted=false;
         bool operator()(bool write,phoenix::Reg r,uint32_t *words);
         void delay();
     };
@@ -235,6 +243,11 @@ private:
         uint32_t address;
         uint8_t pdf,words,sender;
     } fRequests[4]={};
+    RequestTag fRetired[2][4]={};
+    unsigned fRetiredMask[2]={};
+    bool fRestartPending=false;
+    unsigned fRestartWrites=0;
+    bool ringBlocked() const {return fPhoenix && (fControlHeld || ringHeld70 || !fRingsStarted || !fPhoenixOwned);}
     uint8_t fReplyPort[3]={};
     uint64_t fReplyRoute2=0;
     unsigned fLateReplies=0,fReplyRejects=0;
@@ -465,7 +478,7 @@ private:
     void negotiateUSB4OSC();
     IOBufferMemoryDescriptor *allocDMABuffer(size_t bytes, uint64_t *outPhys, void **outVirt);
     bool initControlRings();
-    void reprogramControlRings();
+    bool reprogramControlRings();
     void nhiDisableInterruptsHardware();
     bool programRing0InterruptVector();
     void programRingInterruptVector(uint32_t interruptIndex);
@@ -501,7 +514,7 @@ private:
                  uint8_t dwordCount, uint32_t *outHostDwords, uint32_t timeoutMs = 300,
                  uint8_t *outRespPort = nullptr,bool sleep69=false);
     bool cfgWrite(uint64_t route, uint8_t space, uint8_t port, uint16_t offset,
-                  uint8_t dwordCount, const uint32_t *hostDwords, uint32_t timeoutMs = 300,bool sleep69=false);
+                  uint8_t dwordCount, const uint32_t *hostDwords, uint32_t timeoutMs = 300,bool sleep69=false,bool *submitted=nullptr);
 
     void dumpCapList(uint64_t route, uint8_t space, uint8_t port, uint8_t firstCap,
                      char *outBuf, size_t outBufLen,

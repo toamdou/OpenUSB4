@@ -10,6 +10,7 @@ def part(src,start,end):
     return src[i:src.index(end,i)]
 
 code=r'''#include "Phoenix.hpp"
+#include "PhoenixProtocol.hpp"
 #include <cassert>
 #include <cstdio>
 #include <map>
@@ -33,6 +34,9 @@ struct Bridge {
 struct USB4PortSlot {unsigned lane0CapOff=1,lane0Port=2,lastLaneState=7,hotPlugRetries=0;bool tunnelActive=false,xdomainActive=false,xdomainProbed=false,bootResetDone=false,adoptedTunnel=false,pciReady=false,ds2SwitchNode=false;Bridge *trpBridge=nullptr;};
 struct Timer {void setTimeoutMS(unsigned){}};
 struct OpenUSB4 {
+    struct PciPlan {unsigned generation,lane,host,hc,uc,up,device,dc,reserved,goal;} fPlan{};
+    bool fRetryPCI=false,fRollbackPCI=false;
+    unsigned fPciRetries=0,fRouterIdentity=1,fIdentityGeneration=0,fChildUp=3;
     enum class ChildState { unknown,empty,removing,live };
     struct BridgeView {ChildState state;unsigned link,entry;bool bound;};
     unsigned fLiveEntry=0,fPreviousEntry=0;
@@ -40,7 +44,7 @@ struct OpenUSB4 {
     void notePortEvent(bool);
     BridgeView inspectBridge(USB4PortSlot *p){return {p->trpBridge->child?ChildState::live:ChildState::empty,0x2000,42,true};}
     void recordStage(const char*,int=0){} void beginTopology(){} void endTopology(){}
-    bool routerIdentity(USB4PortSlot*,bool){return true;} void serviceProtocols(USB4PortSlot*){}
+    bool routerIdentity(USB4PortSlot*,bool){fIdentityGeneration=fPortGeneration;return true;} void serviceProtocols(USB4PortSlot*){}
     bool releaseBranch(bool,bool){return true;}
     unsigned fPendingProbeMask=1,fPortCount=1,fXdRoute=0,fPortGeneration=0,state=2,attempts=0,removes=0;
     bool fXdUp=false,fPhoenix=true,fSleeping=false,fDeparted=false,fPreservedPCI=false,ok=true,success=false;
@@ -48,7 +52,7 @@ struct OpenUSB4 {
     void setRx0InterruptMask(bool){} void publishLinkDiagnostics(const char*){} void setProperty(const char*,const char*){}
     unsigned fScanRetries=0;bool fRebuilt=false;Timer timer,*fHotPlugTimer=&timer;
     phoenix::DmaPath fDmaPath={};bool fOwnPid=false;bool restoreDmaPath(bool){return true;}
-    struct Protocol {bool pending(){return false;}} fProtocol,fDisplay;
+    struct Protocol {bool used=false;bool pending(){return used;}} fProtocol,fDisplay;
     void setProperty(const char*,bool){} void setProperty(const char*,uint64_t,int){}
     bool trpHasPciChildren(USB4PortSlot *p){return p->trpBridge->child;}
     bool findLiveTRPChildPciId(USB4PortSlot *p,void*,void*,void*){return trpHasPciChildren(p);}
@@ -57,7 +61,7 @@ struct OpenUSB4 {
     void refreshChild(USB4PortSlot*){} void tearDownDownstreamPCIe(USB4PortSlot*){}
     void usb4PortSetXDomain(USB4PortSlot*,bool){} void xdomainOnDisconnect(){} void scheduleWatchdog(){}
     bool pendingCleanup(){return fPath.written;}
-    bool cfgRead(unsigned,unsigned,unsigned,unsigned,unsigned,uint32_t *v,unsigned){v[1]=state<<26;return ok;}
+    bool cfgRead(unsigned route,unsigned,unsigned,unsigned off,unsigned n,uint32_t *v,unsigned){if(n==1 && off==4)*v=96u<<20;else if(n==1 && off==2)*v=route?kUSB4PortPCIeUp:kUSB4PortPCIeDown;else if(n>1)v[1]=state<<26;return ok;}
     bool cfgRead(unsigned,unsigned space,unsigned port,unsigned off,unsigned n,uint32_t *v,unsigned,void*,bool sleep){
         return cfg(false,space,port,off,n,v,sleep);}
     bool cfgWrite(unsigned,unsigned space,unsigned port,unsigned off,unsigned n,uint32_t *v,unsigned,bool sleep){
@@ -94,6 +98,15 @@ int main(){
     assert(pm.fPath.activate([&](auto... x){return pm.phoenixPathIO(x...);},2,5,32,48,3,8,32,16,16));
     for(int i=0;i<7;i++)pm.checkEnumeration(slot);
     assert(bridge.scans==6 && !slot->tunnelActive && !pm.fPath.written && pm.fRebuilt && pm.fPendingProbeMask);
+    OpenUSB4 mixed; Bridge empty;
+    mixed.regs[6][0]=USB4_PORT_CS_19_PC;
+    mixed.fPorts[0].trpBridge=&empty;mixed.fPorts[0].tunnelActive=true;mixed.fProtocol.used=true;
+    mixed.fPlan={0,2,5,32,48,3,8,32,16,16};
+    assert(mixed.fPath.activate([&](auto... x){return mixed.phoenixPathIO(x...);},2,5,32,48,3,8,32,16,16,true));
+    for(int i=0;i<7;i++)mixed.checkEnumeration(mixed.fPorts);
+    assert(mixed.fRetryPCI && !mixed.fPath.written && mixed.fPorts[0].tunnelActive);
+    mixed.checkEnumeration(mixed.fPorts);
+    assert(!mixed.fRetryPCI && mixed.fPath.written==6 && mixed.fProtocol.used && empty.scans==7);
     bridge.child=true;slot->tunnelActive=slot->adoptedTunnel=true;
     for(int i=0;i<8;i++)pm.checkEnumeration(slot);
     assert(slot->tunnelActive && !pm.phoenixCheckBridge(slot,false));

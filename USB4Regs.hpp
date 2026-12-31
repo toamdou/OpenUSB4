@@ -1,6 +1,10 @@
 #ifndef USB4_REGS_HPP
 #define USB4_REGS_HPP
 static inline bool usb4VersionIsUsb4(unsigned ver) {return (ver & 0xe0U)!=0;}
+static inline unsigned usb4Cmuv(unsigned ver,unsigned old) {
+    const unsigned major=(ver>>5)&7;
+    return major>=2?0x20u:major==1?0x10u:(old>>8)&255u;
+}
 
 #include <stdint.h>
 #include <stddef.h>

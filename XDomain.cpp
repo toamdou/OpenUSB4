@@ -608,7 +608,7 @@ void OpenUSB4::xdomainTimerFired() {
 
 // --- XDomain packet transmission (host-order packet -> wire BE dwords + CRC) ---
 void OpenUSB4::xdomainSendPacket(uint8_t pdf, const void *hostPkt, uint32_t len) {
-    if (!fRingsStarted || !fTxRing || !fTxBufVirt || !hostPkt ||
+    if (ringBlocked() || !fRingsStarted || !fTxRing || !fTxBufVirt || !hostPkt ||
         len == 0 || (len % 4) != 0 || (len + 4) > CTRL_FRAME_SIZE) {
         fXdTxDropCount++;
         char d[64];
@@ -1389,7 +1389,7 @@ bool OpenUSB4::swCmDisconnectXDomain(bool sleep) {
     if (fPhoenix) return restoreDmaPath(sleep);
     uint8_t lanePort = static_cast<uint8_t>(fXdRoute & 0x3fULL);
     uint8_t nhiPort = fHostUpPort;
-    if (!fRingsStarted || lanePort == 0 || nhiPort == 0) {
+    if (ringBlocked() || !fRingsStarted || lanePort == 0 || nhiPort == 0) {
         fTbipPathTeardownFailed = false;
         setProperty("Stage7_PathTeardown", "swcm_skipped");
         return true;
