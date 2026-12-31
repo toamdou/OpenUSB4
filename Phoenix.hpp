@@ -103,10 +103,10 @@ inline bool grant(unsigned status,unsigned value,unsigned required) {
 inline bool ringsIdle(unsigned tx,unsigned rx) { return !((tx | rx) & NHI_RING_FLAG_ENABLE); }
 inline unsigned dmaMode(unsigned misc) { return (misc & ~(1u<<2)) | (1u<<17); }
 constexpr unsigned clearStatus=0x37808, clearMask=0x38208;
-inline const USB4PlatformEntry *match(uint32_t id, uint32_t sub, uint32_t cls, unsigned dev, unsigned fn) {
+inline const USB4PlatformEntry *match(uint32_t id, uint32_t cls, unsigned dev, unsigned fn) {
     auto p = usb4FindPlatformByNhi(id & 0xffff, id >> 16);
-    if (!p || !(p->flags & kUSB4PlatPhoenix) || sub != 0xe0051d05 || cls != 0x0c0340 || dev != 0 ||
-        fn != (p->nhiDid == 0x1668 ? 5u : 6u)) return nullptr;
+    if (!p || !(p->flags & kUSB4PlatPhoenix) || cls != 0x0c0340 || dev != 0 ||
+        !((p->nhiDid == 0x1668 && fn == 5) || (p->nhiDid == 0x1669 && fn == 6))) return nullptr;
     return p;
 }
 inline const char *blocked(unsigned pm, unsigned cmd, uint64_t length) {

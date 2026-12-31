@@ -423,7 +423,7 @@ IOService *OpenUSB4::probe(IOService *provider, SInt32 *score) {
     if (vid == USB4_PCI_VENDOR_AMD) {
         int enabled=0;
         if (!PE_parse_boot_argn("-xyusb4cm",&enabled,sizeof(enabled)) ||
-            !phoenix::match(pci->configRead32(0),pci->configRead32(0x2c),classCode,
+            !phoenix::match(pci->configRead32(0),classCode,
                             pci->getDeviceNumber(),pci->getFunctionNumber())) return nullptr;
         fPhoenix=true;
     }
@@ -6734,7 +6734,7 @@ void OpenUSB4::pollTimerFired(OSObject *owner, IOTimerEventSource *sender) {
     self->scheduleWatchdog();
 }
 
-// P916F active prototype. Separate from the read-only OpenUSB4AMD target.
+// Phoenix active driver. Separate from the read-only OpenUSB4AMD target.
 bool OpenUSB4::phoenixGrant() {
     auto sb=IORegistryEntry::fromPath("IOACPIPlane:/_SB");
     auto acpi=OSDynamicCast(IOACPIPlatformDevice,sb);
@@ -6786,7 +6786,7 @@ void OpenUSB4::phoenixBridge() {
 
 bool OpenUSB4::phoenixReady() {
     auto p=fPCIDevice;
-    if (!p || p->isInactive() || !phoenix::match(p->configRead32(0),p->configRead32(0x2c),
+    if (!p || p->isInactive() || !phoenix::match(p->configRead32(0),
         p->configRead32(8)>>8,p->getDeviceNumber(),p->getFunctionNumber())) return false;
     UInt8 off=0;p->findPCICapability(kIOPCIPowerManagementCapability,&off);
     if (off<0x40 || off>0xf8 || (off&3) || phoenix::blocked(p->configRead16(off+4),p->configRead16(4),fBar0Len)) return false;
@@ -6811,7 +6811,7 @@ void OpenUSB4::phoenixClear() {
 }
 bool OpenUSB4::startPhoenix() {
     if (fControlHeld || fNetHeld) return false;
-    setProperty("AMDSourceRevision","R74");
+    setProperty("AMDSourceRevision","R75");
     fRestartPending=false;fRetiredMask[0]=fRetiredMask[1]=0;
     fRingRestarts=0;
     fDeparted=false;fRebuilt=false;fScanRetries=0;fNetworkRequested=false;
@@ -7249,7 +7249,7 @@ IOReturn OpenUSB4::setPowerState(unsigned long powerStateOrdinal, IOService * /*
             int off=0;
             if (!PE_parse_boot_argn("-xy42nod3",&off,sizeof(off)) && fPhoenixOwned && fPortCount==1 &&
                 fPCIDevice && !fPCIDevice->isInactive() && !fPendingProbeMask &&
-                phoenix::match(fPCIDevice->configRead32(0),fPCIDevice->configRead32(0x2c),
+                phoenix::match(fPCIDevice->configRead32(0),
                     fPCIDevice->configRead32(8)>>8,fPCIDevice->getDeviceNumber(),fPCIDevice->getFunctionNumber())) {
                 auto &slot=fPorts[0];
                 auto bridge=slot.trpBridge;
@@ -7349,7 +7349,7 @@ bool OpenUSB4::recoverHeldDMA() {
         // A busy owner prevented sleep teardown. The old mapping is still
         // retained. Recheck PCI identity before touching it after D0.
         if (!fBar0Base || !fPhoenixOwned || !phoenix::match(fPCIDevice->configRead32(0),
-            fPCIDevice->configRead32(0x2c),fPCIDevice->configRead32(8)>>8,
+            fPCIDevice->configRead32(8)>>8,
             fPCIDevice->getDeviceNumber(),fPCIDevice->getFunctionNumber()) || readMMIO32(NHI_REG_HOP_COUNT)!=3) return false;
         fSleepDeadline=0;
         // Never send a stale remote request on a route that crossed sleep.

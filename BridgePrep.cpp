@@ -3,7 +3,7 @@
 // root ports (1022:14ef GPxx -> SWUS, mirroring the Intel RP -> UPSB shape).
 
 #include "BridgePrep.hpp"
-#include "USB4Regs.hpp"
+#include "Phoenix.hpp"
 
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
@@ -31,10 +31,6 @@ constexpr uint16_t kMapleRidge2CXhciDid   = 0x1135U;
 // behind the root port) is the UPSB analog and receives PCI-Thunderbolt.
 constexpr uint16_t kAmdPciVendorId       = 0x1022U;
 constexpr uint16_t kAmdUsb4BridgeDid    = 0x14efU;
-constexpr uint16_t kAmdNhiDidP1         = 0x1668U;
-constexpr uint16_t kAmdNhiDidP2         = 0x1669U;
-constexpr uint32_t kAmdNhiSubsystem     = 0xe0051d05U;
-constexpr uint32_t kAmdNhiClass         = 0x0c0340U;
 constexpr uint32_t kPciBridgeClassCode  = 0x060400U;
 
 constexpr uint8_t  kMaxBridgeDepth        = 5U;
@@ -391,20 +387,9 @@ static unsigned amdPhoenixNhiMask() {
     for (uint32_t bus = 0; bus < 256; bus++) {
         for (uint8_t fn = 5; fn <= 6; fn++) {
             uint32_t vd = pciCfgRead32(static_cast<uint8_t>(bus), 0, fn, 0x00);
-            uint16_t vid = static_cast<uint16_t>(vd & 0xffffU);
-            uint16_t did = static_cast<uint16_t>((vd >> 16) & 0xffffU);
-            if (vid != kAmdPciVendorId) {
-                continue;
-            }
-            if (!((did == kAmdNhiDidP1 && fn == 5) || (did == kAmdNhiDidP2 && fn == 6))) {
-                continue;
-            }
-            if ((pciCfgRead32(static_cast<uint8_t>(bus), 0, fn, 0x08) >> 8) != kAmdNhiClass) {
-                continue;
-            }
-            if (pciCfgRead32(static_cast<uint8_t>(bus), 0, fn, 0x2c) != kAmdNhiSubsystem) {
-                continue;
-            }
+            if ((vd & 0xffffu) != kAmdPciVendorId) continue;
+            const auto cls = pciCfgRead32(static_cast<uint8_t>(bus), 0, fn, 0x08) >> 8;
+            if (!phoenix::match(vd, cls, 0, fn)) continue;
             present |= 1u << (fn-5);
         }
     }

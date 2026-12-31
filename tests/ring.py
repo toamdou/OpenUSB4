@@ -41,4 +41,4 @@ bool result=m.recoverSequences();m.setRx0InterruptMask(true);printf("mode=%d rec
 if(mode==5)assert(result&&!m.fRingRestarts&&m.stale70==14);if(mode==1){assert(!result&&m.fControlHeld&&!m.fRingsStarted&&allocated==4);uint32_t reply[4]={};m.handleAsyncPacket(kUSB4PkgRead,reply,4);assert(m.stale70==15 && !m.regs[NHI_REG_RING_INTERRUPT_BASE]);assert(!m.txControlPacket(kUSB4PkgRead,reply,3));puts("held ring rejected TX and late reply");}if(mode>=2&&mode<=4){assert(!result&&!allocated&&!m.fRingsStarted&&m.fRestartPending&&!m.regs[NHI_REG_RING_INTERRUPT_BASE]);m.fault=0;assert(m.initControlRings());}m.fault=0;m.stopControlRings();assert(!allocated);}}
 '''
 with tempfile.TemporaryDirectory(dir='.') as d:
- f=P(d)/'ring';sp.run(['clang++','-std=c++17','-I..','-x','c++','-','-o',str(f)],input=c,text=True,check=True);v=sp.check_output([str(f)],text=True);P('ring.log').write_text(v);print(v)
+ f=P(d)/'ring';sp.run(['clang++','-std=c++17','-I..','-x','c++','-','-o',str(f)],input=c,text=True,check=True);v=sp.check_output([str(f)],text=True);print(v)

@@ -200,12 +200,13 @@ int main() {
         assert(bridge(5+i,0,3+i,1,0x14ef1022,0x060400));
         assert(!bridge(5+i,0,4-i,1,0x14ef1022,0x060400));
         assert(!bridge(5+i,1,3+i,1,0x14ef1022,0x060400));
-        assert(match(id,0xe0051d05,0xc0340,0,5+i));
-        assert(!match(id,0xe0051d05,0xc0340,0,6-i));
-        assert(!match(id,0xe0051d05,0xc0330,0,5+i));
-        assert(!match(id,0,0xc0340,0,5+i));
+        assert(match(id,0xc0340,0,5+i));
+        assert(!match(id,0xc0340,0,6-i));
+        assert(!match(id,0xc0330,0,5+i));
+        assert(!match(id,0xc0340,1,5+i));
+        assert(!match(id ^ 1u,0xc0340,0,5+i));
     }
-    assert(!match(0x162e1022,0xe0051d05,0xc0340,0,5));
+    assert(!match(0x162e1022,0xc0340,0,5));
     assert(grant(0,15,4) && !grant(0,3,4) && !grant(16,15,4));
     assert(ringsIdle(0,0) && !ringsIdle(~0u,0) && !ringsIdle(0,1u<<31));
     assert(dmaMode(4)==(1u<<17));

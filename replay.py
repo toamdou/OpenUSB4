@@ -78,8 +78,8 @@ struct OpenUSB4 {
     void hot(){auto self=this;Timer timer,*sender=&timer;bool diagWasDirty=false;
 '''+part(s,'    if (self->fPendingProbeMask == 0 && !diagWasDirty)','void OpenUSB4::pollTimerFired')+'};\n'+part(s,'void OpenUSB4::notePortEvent','void OpenUSB4::handleAsyncPacket')+part(s,'bool OpenUSB4::phoenixPathIO','bool OpenUSB4::ProtocolIO::')+part(s,'bool OpenUSB4::phoenixUndo','bool OpenUSB4::pciEvent')+part(s,'bool OpenUSB4::phoenixCheckBridge','bool OpenUSB4::routerIdentity')+part(s,'void OpenUSB4::checkEnumeration','// Physical lane events only')+r'''
 int main(){
-    for(unsigned bus=0;bus<256;bus++)for(unsigned fn=5;fn<=6;fn++)for(unsigned valid=0;valid<2;valid++){
-        config.clear();selected.clear();auto n=key(bus,0,fn,0);config[n]=0x16681022+((fn-5)<<16);config[n+8]=0x0c034000;config[n+44]=valid?0xe0051d05:0x12341022;
+    for(unsigned bus=0;bus<256;bus++)for(unsigned fn=5;fn<=6;fn++)for(unsigned sub : {0xe0051d05u,0x12341022u,0u,~0u})for(unsigned valid=0;valid<2;valid++){
+        config.clear();selected.clear();auto n=key(bus,0,fn,0);config[n]=0x16681022+((fn-5)<<16);config[n+8]=valid?0x0c034000:0x0c033000;config[n+44]=sub;
         for(unsigned d=3;d<=5;d++){auto a=key(0,d,0,0);config[a]=0x1022;config[a+12]=0x00800000;a+=256;config[a]=0x14ef1022;config[a+12]=0x10000;config[a+8]=0x06040000;config[a+4]=1u<<20;config[a+0x34]=0x60;config[a+0x60]=0x400010;}
         auto mask=amdPhoenixNhiMask();assert(mask==(valid<<(fn-5)));BridgePrepStats stats={};scanBusForAmdUsb4(nullptr,0,mask,&stats);
         assert(selected.size()==valid && (!valid || selected.count((fn-2)*8+1)));
@@ -112,7 +112,7 @@ int main(){
     assert(slot->tunnelActive && !pm.phoenixCheckBridge(slot,false));
     bridge.window=true;assert(pm.phoenixCheckBridge(slot,false));
     pm.fSleeping=true;assert(!pm.phoenixCheckBridge(slot,true) && bridge.scans==12);
-    puts("PASS: 1024 bridge cases, bounded retries, two instances, 100 dock swaps, sleep rollback");
+    puts("PASS: 4096 bridge cases, bounded retries, two instances, 100 dock swaps, sleep rollback");
 }
 '''
 with tempfile.TemporaryDirectory() as d:

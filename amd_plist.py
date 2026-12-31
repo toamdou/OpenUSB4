@@ -9,7 +9,7 @@ info.update(CFBundleExecutable=name, CFBundleName=name, CFBundleIdentifier=bundl
 info['OSBundleLibraries'].pop('com.apple.iokit.IONetworkingFamily')
 info['IOKitPersonalities'] = {name: dict(CFBundleIdentifier=bundle, IOClass=name,
     IOProviderClass='IOPCIDevice', IOPCIPrimaryMatch='0x16681022 0x16691022',
-    IOPCISecondaryMatch='0xe0051d05', IOPCIClassMatch='0x0c034000&0xffffff00')}
+    IOPCIClassMatch='0x0c034000&0xffffff00')}
 if sys.argv[2:] == ['lab']:
     source=plistlib.loads(Path('Info.plist').read_bytes())
     entry=info['IOKitPersonalities'][name]

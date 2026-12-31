@@ -11,7 +11,7 @@ class OpenUSB4AMD : public IOService {
     IOPCIDevice *pci = nullptr;
     static const USB4PlatformEntry *identify(IOPCIDevice *p) {
         if (!p || p->isInactive()) return nullptr;
-        return phoenix::match(p->configRead32(0),p->configRead32(0x2c),p->configRead32(8)>>8,
+        return phoenix::match(p->configRead32(0),p->configRead32(8)>>8,
                               p->getDeviceNumber(),p->getFunctionNumber());
     }
     void invalidate(const char *state) {

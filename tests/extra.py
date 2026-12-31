@@ -23,4 +23,3 @@ results=[]
 for n,c in [('dp',dp),('cb',cb),('seq',seq)]:
  with tempfile.TemporaryDirectory(dir='.') as d:
   f=P(d)/n;sp.run(['clang++','-std=c++17','-include','cstdio','-I..','-x','c++','-','-o',str(f)],input=c,text=True,check=True);v=sp.check_output([str(f)],text=True);results.append(v);print(v,end='')
-P('extra.log').write_text(''.join(results))

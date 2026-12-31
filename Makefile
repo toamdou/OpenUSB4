@@ -64,7 +64,7 @@ build/TBNetwork.o: TBNetwork.cpp TBNetwork.hpp OpenUSB4.hpp Phoenix.hpp PhoenixP
 build/TBReportNodes.o: TBReportNodes.cpp TBReportNodes.hpp USB4Regs.hpp | build
 	clang++ $(CXXFLAGS) -c TBReportNodes.cpp -o $@
 
-build/BridgePrep.o: BridgePrep.cpp BridgePrep.hpp USB4Regs.hpp | build
+build/BridgePrep.o: BridgePrep.cpp BridgePrep.hpp Phoenix.hpp USB4Regs.hpp | build
 	clang++ $(CXXFLAGS) -c BridgePrep.cpp -o $@
 
 build/OpenUSB4_info.o: OpenUSB4_info.c | build
@@ -79,8 +79,12 @@ $(BIN): build/OpenUSB4.o build/XDomain.o build/TBNetwork.o build/TBReportNodes.o
 .PHONY: replay
 replay:
 	python3 replay.py
+	python3 regression.py
+	cd tests && python3 extra.py && python3 ring.py
 
-check: amd-lab replay
+check: amd amd-lab replay
+	codesign --verify --strict $(AMD)
+	python3 tests/personality.py $(AMD) build/PhoenixLab/OpenUSB4.kext
 	plutil -lint build/PhoenixLab/OpenUSB4.kext/Contents/Info.plist
 	plutil -lint $(KEXT)/Contents/Info.plist
 	file $(BIN)
