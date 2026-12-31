@@ -1,6 +1,45 @@
 #pragma once
 #include "USB4Regs.hpp"
 namespace phoenix {
+// Only undo writable fields that this attempt changed. Hardware owns the live width.
+struct BondJournal {
+    struct Edit {uint64_t route;uint8_t port,cap;uint32_t before,after,mask;} edits[5];
+    unsigned count;
+    bool save(uint64_t route,uint8_t port,uint8_t cap,uint32_t before,uint32_t after) {
+        const auto mask=(before^after)&(USB4_LANE_CS_1_TARGET_WIDTH_MASK|USB4_LANE_CS_1_LB);
+        if (!mask) return true;
+        if (count>=5) return false;
+        edits[count++]={route,port,cap,before,after,mask};return true;
+    }
+    template<class IO> bool restore(IO io) {
+        while (count) {
+            const auto &e=edits[count-1];uint32_t live=0;
+            if (!io(false,e.route,e.port,e.cap,live)) return false;
+            if ((live^e.before)&e.mask) {
+                if ((live^e.after)&e.mask) return false;
+                live=(live&~e.mask)|(e.before&e.mask);
+                if (!io(true,e.route,e.port,e.cap,live) || !io(false,e.route,e.port,e.cap,live) ||
+                    ((live^e.before)&e.mask)) return false;
+            }
+            --count;
+        }
+        return true;
+    }
+};
+inline bool validPeer(const uint8_t *peer,const uint8_t *local) {
+    unsigned any=0,all=255,diff=0;
+    for (unsigned i=0;i<16;i++) {any|=peer[i];all&=peer[i];diff|=peer[i]^local[i];}
+    return any && all!=255 && diff;
+}
+inline bool loginReply(unsigned len,unsigned status,unsigned cmd,unsigned seq,unsigned pending,unsigned tag) {
+    return len>=84 && !status && pending && cmd==pending && seq==tag;
+}
+inline unsigned idleDelay(unsigned checks) {return checks<3?2000:checks<6?5000:10000;}
+inline bool networkReady(uint32_t tx,uint32_t rx,bool e2e) {
+    const uint32_t mask=NHI_RING_FLAG_ENABLE|NHI_RING_FLAG_RAW|NHI_RING_FLAG_E2E_FC;
+    return (tx&mask)==NHI_RING_FLAG_ENABLE && (rx&mask)==(NHI_RING_FLAG_ENABLE|(e2e?NHI_RING_FLAG_E2E_FC:0u)) &&
+        (!e2e || ((rx>>12)&0x7ffu)==1);
+}
 inline bool disconnected(bool amd,unsigned state) {
     // CL0s, CL1, CL2 and training are not proof of unplug.
     return amd ? (state==0 || state==7) : state!=2;

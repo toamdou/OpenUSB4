@@ -332,6 +332,9 @@ void OpenUSB4::xdomainOnConnect(const uint8_t *localUuid, const uint8_t *remoteU
     // that would wipe fTbipLoginReceived, the cold-boot TBIP_LOGOUT recovery
     // kicks and fTbipCmdId, leaving login_sent=1 / login_received=0 while the
     // peer (which already completed its side) considers the link up.
+    if (fPhoenix && (fSleeping || fDeparted || fBondUncertain || fNetHeld || !fPortCount || fPreservedPCI ||
+        !phoenix::netRoute(route,fPorts[0].lane0Port,fPorts[0].tunnelActive) ||
+        !phoenix::validPeer(remoteUuid,fSwCmLocalUuid) || memcmp(localUuid,fSwCmLocalUuid,16))) return;
     if (fXdUp && fXdRoute == route &&
         memcmp(fXdLocalUuid, localUuid, 16) == 0 &&
         memcmp(fXdRemoteUuid, remoteUuid, 16) == 0) {
@@ -366,6 +369,12 @@ void OpenUSB4::xdomainOnConnect(const uint8_t *localUuid, const uint8_t *remoteU
         memcpy(fXdRootUuid, localUuid, 16);
     }
     fXdRoute = route;
+    if (fPhoenix) {
+        fPorts[0].xdomainActive=true;
+        fPeerGeneration=fPortGeneration;fPeerSequences=0;
+        setProperty("AMDDiscovery","peer-identified");
+        recordStage("peer-identified");
+    }
     fXdUp = true;
     fTbipLoginSent = false;
     fTbipLoginReceived = false;
@@ -374,7 +383,7 @@ void OpenUSB4::xdomainOnConnect(const uint8_t *localUuid, const uint8_t *remoteU
     fColdBootKickTicks = 0;
     fTbipLocalTxPath = NET_PATH_MIN_HOPID; // Linux tb_xdomain_alloc_out_hopid(xd, -1) -> 8
     fTbipRemoteTxPath = 0;
-    fTbipCmdId = 0;
+    if (!fPhoenix) fTbipCmdId = 0;
     fTbipLoginRetries = 0;
     fTbipLoginTicks = 0;
     fTbipLoginReqSent = 0;
@@ -403,6 +412,7 @@ void OpenUSB4::xdomainOnConnect(const uint8_t *localUuid, const uint8_t *remoteU
     fTbipServiceCalls = 0;
     setProperty("Stage7_TbipRxIrqCount", (uint64_t)0, 32);
     fTbipPathsActive = false;
+    fLoginCommand=0;
     fTbipAcceptLogin = false;
     fTbipLoginWorkArmed = false;
     fTbipTearDownPending = false;
@@ -463,6 +473,12 @@ void OpenUSB4::xdomainOnDisconnect() {
     if (!fXdUp) {
         return;
     }
+    if (fPhoenix) {
+        if (fPeerPublished && fPortCount && !fPorts[0].tunnelActive) removeDownstreamTbNode(&fPorts[0]);
+        if (fPortCount) fPorts[0].xdomainActive=false;
+        fPeerPublished=false;fPeerRequests=fPeerSequences=fLoginCommand=0;
+        setProperty("AMDDiscovery","peer-disconnected");
+    }
     fXdUp = false;
     fTbipStartLoginPending = false;
     tbipStop();
@@ -473,9 +489,27 @@ void OpenUSB4::xdomainOnDisconnect() {
     LOG("XDomain: disconnected");
 }
 
+// Run outside RX dispatch. Never read a switch header from another host.
+void OpenUSB4::reportPeer() {
+    if (!fPortCount || fPeerPublished || !fXdUp || fDeparted || fSleeping || ringBlocked() ||
+        fPeerGeneration!=fPortGeneration || !fPorts[0].hostLane0Node || fPorts[0].dsSwitchNode) return;
+    auto &slot=fPorts[0];
+    uint32_t link=0,mode=0;
+    if (!cfgRead(0,kUSB4SpacePort,slot.lane0Port,slot.lane0CapOff+1,1,&link,100) ||
+        ((link>>26)&15)!=2 || !cfgRead(0,kUSB4SpacePort,slot.lane0Port,slot.usb4CapOff+USB4_PORT_CS_18,1,&mode,100) ||
+        mode==~0u || fDeparted || fPeerGeneration!=fPortGeneration || !fXdUp) return;
+    uint64_t uid=0;memcpy(&uid,fXdRemoteUuid,sizeof(uid));
+    if (!uid || uid==~0ull) return;
+    publishDownstreamTbNode(&slot,fXdRoute,0,0,0,(mode&USB4_PORT_CS_18_TCM)?0x10:0x20,
+                            1,0,0,0,"","XDomain Host",uid);
+    fPeerPublished=slot.dsSwitchNode!=nullptr;
+    if (fPeerPublished) slot.dsSwitchNode->setProperty("XDomainUUID",fXdRemoteUuid,16);
+}
+
 void OpenUSB4::xdomainTimerFired() {
     if (fPhoenix) {
-        if (fSleeping) return;
+        if (fSleeping || ringBlocked()) return;
+        if (fXdUp && !fPeerPublished && !fDeparted) reportPeer();
         unsigned event=__atomic_exchange_n(&fNetworkEvent,0u,__ATOMIC_ACQ_REL);
         if (event==1 && fXdUp && !fNetRingStarted) fTbipStartLoginPending=true;
         if (event==2 && fXdUp) {
@@ -666,8 +700,19 @@ void OpenUSB4::xdomainSendErrorResponse(uint64_t route, uint8_t seq, uint32_t er
 void OpenUSB4::xdomainSendUuidRequest(uint64_t route) {
     uint8_t pkt[32];
     bzero(pkt, sizeof(pkt));
-    xdpFillHeader(pkt, route, static_cast<uint8_t>((fCfgSeq++) & 3U), TBXDP_UUID_REQUEST, sizeof(pkt));
+    if (fPhoenix && (fSleeping || fDeparted || fXdUp || fNetHeld || fPeerRequests>=4 ||
+        !fPortCount || fPreservedPCI || !phoenix::netRoute(route,fPorts[0].lane0Port,fPorts[0].tunnelActive))) return;
+    const uint8_t seq=fPhoenix ? uint8_t((fPeerRequests+fPortGeneration)&3u) : uint8_t((fCfgSeq++)&3u);
+    xdpFillHeader(pkt, route, seq, TBXDP_UUID_REQUEST, sizeof(pkt));
+    const auto before=fXdTxCount;
     xdomainSendPacket(kUSB4PkgXDomainReq, pkt, sizeof(pkt));
+    if (fPhoenix) {
+        fPeerGeneration=fPortGeneration;
+        if (before!=fXdTxCount) fPeerSequences|=1u<<seq;
+        setProperty("AMDDiscovery",before==fXdTxCount?"uuid-tx-failed":"uuid-sent");
+        setProperty("AMDPeerAttempts",++fPeerRequests,32);
+        recordStage("uuid-request",seq);
+    }
 }
 
 void OpenUSB4::xdomainSendUuidResponse(uint64_t route, uint8_t seq) {
@@ -923,7 +968,12 @@ void OpenUSB4::tbipSendLogin() {
              fTbipLoginReqSent, (unsigned long long)fXdRoute, seq, cmdId,
              sizeof(pkt), TBIP_LOGIN_PROTO_VERSION, fTbipLocalTxPath, hex);
     setProperty("Stage7_LoginReqInfo", di);
+    const auto before=fXdTxCount;
     xdomainSendPacket(kUSB4PkgXDomainResp, pkt, sizeof(pkt));
+    if (fPhoenix) {
+        fLoginCommand=before==fXdTxCount?0:cmdId;fLoginSequence=seq;
+        setProperty("AMDLogin",fLoginCommand?"sent":"tx-failed");
+    }
     setProperty("Stage7_TbipLoginAttempts", (uint64_t)fTbipLoginRetries, 32);
     LOG("TBIP: %s", di);
 }
@@ -943,7 +993,14 @@ void OpenUSB4::tbipHandlePacket(uint8_t pdf, const uint8_t *hostPkt, uint32_t le
     uint32_t cmdId = xdGet32(hostPkt + 64);
 
     if (!fXdUp) {
+        if (fPhoenix && (pdf!=kUSB4PkgXDomainResp || type!=TBIP_LOGIN || len<92 ||
+            xdGet32(hostPkt+72)<NET_PATH_MIN_HOPID || xdGet32(hostPkt+72)>fLocalMaxHop ||
+            xdGet32(hostPkt+68)!=TBIP_LOGIN_PROTO_VERSION ||
+            memcmp(hostPkt+44,fSwCmLocalUuid,16) || !phoenix::validPeer(hostPkt+28,fSwCmLocalUuid))) {
+            setProperty("Stage7_TbipReject","unverified_peer");return;
+        }
         xdomainOnConnect(hostPkt + 44, hostPkt + 28, route);
+        if (!fXdUp) return;
     }
 
     // Linux tbnet_handle_packet() "Make sure the packet is for us"
@@ -969,6 +1026,7 @@ void OpenUSB4::tbipHandlePacket(uint8_t pdf, const uint8_t *hostPkt, uint32_t le
              hostPkt[44], hostPkt[45], hostPkt[46], hostPkt[47]);
     setProperty("Stage7_TbipLastPkt", diag);
 
+    if (fPhoenix && (pdf!=kUSB4PkgXDomainResp || fPeerGeneration!=fPortGeneration)) return;
     if (type == TBIP_LOGIN) {
         // Linux case TBIP_LOGIN:
         //   if (!netif_running(net->dev) || !READ_ONCE(net->accept_login)) break;
@@ -983,6 +1041,9 @@ void OpenUSB4::tbipHandlePacket(uint8_t pdf, const uint8_t *hostPkt, uint32_t le
         }
         uint32_t proto = xdGet32(hostPkt + 68);
         uint32_t txPath = xdGet32(hostPkt + 72);
+        if (fPhoenix && (proto!=TBIP_LOGIN_PROTO_VERSION || txPath<NET_PATH_MIN_HOPID || txPath>fLocalMaxHop)) {
+            setProperty("Stage7_TbipReject","invalid_proto_or_path");return;
+        }
         snprintf(diag, sizeof(diag), "LOGIN proto=%u path=%u len=%u pdf=%u",
                  proto, txPath, len, pdf);
         setProperty("Stage7_TbipLastResp", diag);
@@ -994,7 +1055,9 @@ void OpenUSB4::tbipHandlePacket(uint8_t pdf, const uint8_t *hostPkt, uint32_t le
                  hostPkt[8], hostPkt[9], hostPkt[10], hostPkt[11],
                  hostPkt[12], hostPkt[13], hostPkt[14], hostPkt[15]);
         setProperty("Stage7_TbipRxLoginHdr", rxHex);
+        const auto before=fXdTxCount;
         (void)tbipSendLoginResponse(route, static_cast<uint8_t>(seq), cmdId);
+        if (fPhoenix && before==fXdTxCount) {setProperty("AMDLogin","response-tx-failed");return;}
         fTbipLoginReceived = true;
         // Peer is now doing the two-way TBIP login handshake; stop cold-boot kicks.
         fColdBootLoginKicks = 0;
@@ -1044,6 +1107,10 @@ void OpenUSB4::tbipHandlePacket(uint8_t pdf, const uint8_t *hostPkt, uint32_t le
     // UUID. It does not look at the TBIP type/status field at all.
     if (pdf == kUSB4PkgXDomainResp && type == TBIP_LOGIN_RESPONSE) {
         uint32_t status = len >= 72 ? xdGet32(hostPkt + 68) : 0;
+        if (fPhoenix && !phoenix::loginReply(len,status,cmdId,seq,fLoginCommand,fLoginSequence)) {
+            setProperty("Stage7_TbipReject","login_status_or_tag");return;
+        }
+        if (fPhoenix) {fLoginCommand=0;setProperty("AMDLogin","acknowledged");}
         uint32_t macLen = len >= 84 ? xdGet32(hostPkt + 80) : 0;
         char lrDiag[176];
         snprintf(lrDiag, sizeof(lrDiag),
@@ -1094,7 +1161,7 @@ void OpenUSB4::xdomainHandlePacket(uint8_t pdf, const uint32_t *beWords, uint32_
     uint32_t routeHi = xdGet32(host + 0);
     uint32_t routeLo = xdGet32(host + 4);
     uint64_t route = (static_cast<uint64_t>(routeHi & 0x7fffffffU) << 32) | routeLo;
-    if (fPhoenix && (!fPortCount || !phoenix::netRoute(route,fPorts[0].lane0Port,fPorts[0].tunnelActive))) return;
+    if (fPhoenix && (fSleeping || fDeparted || fBondUncertain || fPreservedPCI || fNetHeld || !fPortCount || !phoenix::netRoute(route,fPorts[0].lane0Port,fPorts[0].tunnelActive))) return;
     uint32_t length_sn = xdGet32(host + 8);
     uint8_t seq = static_cast<uint8_t>((length_sn >> 27) & 3U);
     uint32_t payloadWords = length_sn & 0x3fU;
@@ -1136,6 +1203,10 @@ void OpenUSB4::xdomainHandlePacket(uint8_t pdf, const uint32_t *beWords, uint32_
             // SW CM active XDomain discovery (Linux tb_xdp_uuid_request -> UUID_RESPONSE)
             if (!fIcmMode && fNetEnabled && type == TBXDP_UUID_RESPONSE && len >= 56 && route != 0) {
                 const uint8_t *remoteUuid = host + 32;
+                if (fPhoenix && (fPeerGeneration!=fPortGeneration || !(fPeerSequences&(1u<<seq)) ||
+                    !phoenix::validPeer(remoteUuid,fSwCmLocalUuid))) {
+                    setProperty("AMDPeerReject","invalid-uuid-or-tag");return;
+                }
                 if (memcmp(remoteUuid, fSwCmLocalUuid, 16) == 0) {
                     setProperty("Stage7_XDomain", "loopback_ignored");
                     LOG("XDomain: ignoring intra-domain loopback UUID on route=0x%llx",
@@ -1159,7 +1230,8 @@ void OpenUSB4::xdomainHandlePacket(uint8_t pdf, const uint32_t *beWords, uint32_
             xdUuidStr(host + 48, dst, sizeof(dst));
             offset = xdGet16(host + 64);
         }
-        if (!fXdUp && len >= 68 && fNetEnabled) {
+        if (!fXdUp && len >= 68 && fNetEnabled && (!fPhoenix || (type==TBXDP_PROPERTIES_REQUEST &&
+            !memcmp(host+48,fSwCmLocalUuid,16) && phoenix::validPeer(host+32,fSwCmLocalUuid)))) {
             USB4PortSlot *slot = findSlotByLanePort(static_cast<uint8_t>(route & 0x3fULL));
             if (!fIcmMode && slot) {
                 slot->xdomainActive = true;
@@ -1291,7 +1363,7 @@ bool OpenUSB4::swCmApproveXDomain(uint16_t transmitPath, uint16_t transmitRing,
                                   uint16_t receivePath, uint16_t receiveRing) {
     uint8_t lanePort = static_cast<uint8_t>(fXdRoute & 0x3fULL);
     uint8_t nhiPort = fHostUpPort;
-    if (fPhoenix && (!fNetEnabled || fSleeping || fDeparted || fDmaPath.used || pendingCleanup() ||
+    if (fPhoenix && (fPeerGeneration!=fPortGeneration || !fNetEnabled || fSleeping || fDeparted || fDmaPath.used || pendingCleanup() ||
         !fPortCount || fXdRoute!=fPorts[0].lane0Port || transmitRing!=1 || receiveRing!=1)) return false;
     if (!fXdUp || lanePort == 0 || nhiPort == 0 || transmitRing == 0 || receiveRing == 0) {
         setProperty("Stage7_ApproveXDomain", "swcm_invalid_args");
@@ -1301,7 +1373,9 @@ bool OpenUSB4::swCmApproveXDomain(uint16_t transmitPath, uint16_t transmitRing,
     setRx0InterruptMask(false);
 
     USB4PortSlot *slot = findSlotByLanePort(lanePort);
-    if (slot) {
+    if (fPhoenix) {
+        if (!peerPortReady(slot)) {setRx0InterruptMask(true);return false;}
+    } else if (slot) {
         usb4PortSetXDomain(slot, true);
     }
 
@@ -1323,11 +1397,13 @@ bool OpenUSB4::swCmApproveXDomain(uint16_t transmitPath, uint16_t transmitRing,
         if (available<USB4_MIN_DMA_CREDITS) {setRx0InterruptMask(true);return false;}
         if (rxCred>available) rxCred=available;
         auto io=[this](bool write,const phoenix::DmaPath::Hop &h,uint32_t *v){
+            if (!fXdUp || fPeerGeneration!=fPortGeneration || fSleeping || fDeparted || fNetHeld) return false;
             return write?cfgWrite(0,kUSB4SpaceHops,uint8_t(h.port),uint16_t(h.offset),2,v,150)
                         :cfgRead(0,kUSB4SpaceHops,uint8_t(h.port),uint16_t(h.offset),2,v,150);
         };
         bool ok=fDmaPath.program(io,lanePort,receivePath,receiveRing,nhiPort,rxCred) &&
-                fDmaPath.program(io,nhiPort,transmitRing,transmitPath,lanePort,0);
+                fDmaPath.program(io,nhiPort,transmitRing,transmitPath,lanePort,0) &&
+                fPeerGeneration==fPortGeneration && fXdUp && !fDeparted && !fSleeping;
         if (!ok) restoreDmaPath(false);
         setRx0InterruptMask(true);
         setProperty("Stage7_ApproveXDomain",ok?"swcm_verified":"swcm_failed");
@@ -1438,7 +1514,8 @@ bool OpenUSB4::tbipEnablePaths() {
 }
 
 bool OpenUSB4::tbipStartRings() {
-    if (fPhoenix && (fNetHeld || !fPhoenixOwned || fHopCount!=3 || fSleeping || !fNetEnabled ||
+    if (fPhoenix && (!fBar0Base || !fPCIDevice || fPCIDevice->isInactive() || ringBlocked() || fDeparted ||
+        fPeerGeneration!=fPortGeneration || fDmaPath.used || fNetHeld || fNetRingStarted || !fPhoenixOwned || fHopCount!=3 || fSleeping || !fNetEnabled ||
         !phoenix::ringsIdle(readMMIO32(NHI_REG_TX_OPTIONS_BASE+32),readMMIO32(NHI_REG_RX_OPTIONS_BASE+32)))) return false;
     if (!fBar0Base || !fHopCount || fHopCount > 64) {
         char d[128];
@@ -1563,6 +1640,15 @@ bool OpenUSB4::tbipStartRings() {
                     NHI_RING_FLAG_ENABLE | NHI_RING_FLAG_E2E_FC |
                     ((static_cast<uint32_t>(NET_TX_RING_HOP) << 12) & 0x007ff000U));
         (void)readMMIO32(rxOptOff + 0);
+    }
+    if (fPhoenix && !phoenix::networkReady(readMMIO32(txOptOff),readMMIO32(rxOptOff),fTbipE2eEnabled)) {
+        // Partially enabled hardware owns these mappings until both rings stop.
+        fNetHeld=true;
+        writeMMIO32(txOptOff,0);writeMMIO32(rxOptOff,0);
+        IOSleep(10);
+        fNetHeld=!phoenix::ringsIdle(readMMIO32(txOptOff),readMMIO32(rxOptOff));
+        setProperty("Stage7_RingsFail",fNetHeld?"readback-held":"readback-stopped");
+        recordStage("network-ring-failed",fNetHeld);return false;
     }
     setProperty("Stage7_TbipE2E", fTbipE2eEnabled ? "on" : "off");
 
@@ -1900,6 +1986,7 @@ void OpenUSB4::tbipMaybeConnect() {
     }
     fTbipPathTeardownFailed = false;
     fTbipTxStallTicks = 0;
+    if (fPhoenix) {setProperty("AMDLogin","paths-active");recordStage("network-up");}
     fTbipPathsActive = true;
     setProperty("Stage7_Paths", "active");
     setProperty("Stage7_Rings", "started");
@@ -1912,6 +1999,7 @@ void OpenUSB4::tbipMaybeConnect() {
 
 // Linux tbnet_tear_down(): disable paths BEFORE stopping rings/freeing buffers
 void OpenUSB4::tbipTearDown(bool sendLogout,bool sleep) {
+    fLoginCommand=0;
     fTbipAcceptLogin = false;
     fTbipLoginWorkArmed = false;
     fTbipLoginPending = false;

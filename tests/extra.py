@@ -19,7 +19,23 @@ for(int n=0;n<100;n++){if(m.fPath.written==6 && b.scans>6)b.child=b.window=true;
 seq=base('regression').replace('unsigned fSubmitted=0','uint8_t fCfgSeq=0;'+P('../OpenUSB4.hpp').read_text().split('bool ringHeld70{false};')[1].split('    bool     fRingsStarted;')[0]+'unsigned fSubmitted=0').replace('stale70=0;return fRingsStarted=true;', 'stale70=0;fReplyPort[0]=fReplyPort[1]=fReplyPort[2]=0;return fRingsStarted=true;')+r'''
 int main(){OpenUSB4 m;uint8_t seq;auto req=[&](){assert(m.next70(seq));m.trackRequest(2, (seq<<27)|(kUSB4SpacePort<<25)|(2<<19)|(1<<13)|4,kUSB4PkgRead,4);};for(int i=0;i<4;i++)req();auto old=m.fRequests[0];assert(!m.next70(seq)&&m.recoverSequences());req();assert(seq==0);uint32_t packet[]={0,__builtin_bswap32(2),__builtin_bswap32(old.address),__builtin_bswap32(123)};assert(!m.acceptReply(kUSB4PkgRead,packet,4,seq));puts("ambiguous old reply rejected");}
 '''
+# Persistent failure must stop doing credit reads even when watchdog callbacks continue.
+permanent=cb.replace('bool failUndo=false','unsigned reads=0;bool failUndo=false').replace('if(n==1 && off==4 && failCredit){failCredit=false;', 'if(n==1 && off==4 && failCredit){++reads;').replace('assert(p->pciReady && b.scans==7);','if(mode==2){assert(m.reads==8 && m.fPciRetries==4 && !p->pciReady);puts("permanent credit failure bounded");}')
+undo=cb.replace('bool failUndo=false','unsigned failures=0;bool failUndo=false').replace('failUndo=false;return false;', '++failures;return false;').replace('assert(p->pciReady && b.scans==7);','if(mode==1){assert(m.failures==5 && m.fPciRetries==4 && m.fRollbackPCI && !p->pciReady);puts("permanent cleanup failure bounded");}')
+# Exercise the actual wire selection, not just the retired-tag rejection path.
+source=P('../OpenUSB4.cpp').read_text().split('bool OpenUSB4::cfgRead(')[1]
+wire=source[source.index('    uint8_t seq=0;'):source.index('    uint32_t reqBe[3];')]
+probe=seq.split('int main()')[0].replace('bool recoverSequences();','bool recoverSequences();unsigned choose(uint8_t port,uint16_t offset){uint64_t route=2;uint8_t space=kUSB4SpacePort,dwordCount=1;auto inTime69=[](){return true;};'+wire+'assert(skip==1 && requested==1 && dwordCount==2);return addrWord;}')+seq[seq.index('int main()'):seq.index('req();assert(seq==0)')]+r'''
+for(unsigned i=0;i<100;i++){
+    auto address=m.choose(2+i%2,4);assert((address&8191)==3 && ((address>>13)&63)==2);
+    unsigned sn=(address>>27)&3;m.trackRequest(2,address,kUSB4PkgRead,5);
+    uint32_t packet[]={0,__builtin_bswap32(2),__builtin_bswap32(m.fRetired[0][sn].address),0,0};
+    assert(!m.acceptReply(kUSB4PkgRead,packet,4,sn));
+    packet[2]=__builtin_bswap32(address);assert(m.acceptReply(kUSB4PkgRead,packet,5,sn));
+}
+puts("100 new requests accepted, 100 old replies rejected");}
+'''
 results=[]
-for n,c in [('dp',dp),('cb',cb),('seq',seq)]:
+for n,c in [('dp',dp),('cb',cb),('seq',seq),('permanent',permanent),('probe',probe),('undo',undo)]:
  with tempfile.TemporaryDirectory(dir='.') as d:
   f=P(d)/n;sp.run(['clang++','-std=c++17','-include','cstdio','-I..','-x','c++','-','-o',str(f)],input=c,text=True,check=True);v=sp.check_output([str(f)],text=True);results.append(v);print(v,end='')

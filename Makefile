@@ -80,9 +80,10 @@ $(BIN): build/OpenUSB4.o build/XDomain.o build/TBNetwork.o build/TBReportNodes.o
 replay:
 	python3 replay.py
 	python3 regression.py
-	cd tests && python3 extra.py && python3 ring.py
+	cd tests && python3 extra.py && python3 ring.py && python3 hardware.py
 
 check: amd amd-lab replay
+	codesign --verify --strict build/PhoenixLab/OpenUSB4.kext
 	codesign --verify --strict $(AMD)
 	python3 tests/personality.py $(AMD) build/PhoenixLab/OpenUSB4.kext
 	plutil -lint build/PhoenixLab/OpenUSB4.kext/Contents/Info.plist

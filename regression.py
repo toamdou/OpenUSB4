@@ -16,6 +16,7 @@ void clock_get_uptime(uint64_t *p){*p=100;}
 void absolutetime_to_nanoseconds(uint64_t t,uint64_t *p){*p=t;}
 struct USB4PortSlot {unsigned lane0Port=2;};
 struct OpenUSB4 {
+    unsigned fPeerRequests=0,fPeerSequences=0,fIdleChecks=0;
 '''+section('OpenUSB4.hpp','unsigned stale70{','    bool cfgBudget')+r'''
     unsigned fSubmitted=0,fRingRestarts=0,fPortGeneration=0,fIdentityGeneration=0,fPendingProbeMask=0;
     uint64_t fSentAt[4]={},fRouterIdentity=0;

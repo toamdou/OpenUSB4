@@ -1,4 +1,4 @@
-# OpenUSB4 · AMD Phoenix R75
+# OpenUSB4 · AMD Phoenix R76
 
 [源码构建及验收](验收说明.md) · R75 取消星耀 PCI 子系统 ID 限制，适用于符合下列检查的 Phoenix 控制器。其他品牌尚未实机验证。
 
@@ -6,17 +6,23 @@
 - 主动接管仍需 `-xyusb4cm`、固件 `U4PC` 和 `_OSC` 授权、BAR0、D0、环状态与 DMA 检查。仅更换子系统 ID 无法补齐缺失的硬件能力或授权。
 - `make amd-lab` 生成 `build/PhoenixLab/OpenUSB4.kext`，`make amd` 生成只读探测版 `build/OpenUSB4AMD.kext`。两者不可并装。仓库内 `idle/` 和整机脚本不属于通用 USB4 驱动。
 
+R76 增加空闲端口复查、直连 UUID 和 LOGIN 校验、网络环读回、链路聚合回滚及 PCIe 重试上限。主动版检查 `00:08.3` 父桥，早期桥探测依赖有效的 ACPI MCFG。双机联网仍待实机验收。
+
 ## 历史发行包（仅星耀 14）
 
-以下 1.0 ZIP 和安装器仍为旧版，未包含 R75。其他机型请勿使用星耀整机 EFI 或安装器。
+以下 1.0 ZIP 和安装器仍为旧版，未包含 R76。其他机型请勿使用星耀整机 EFI 或安装器。
 
 [下载 OpenUSB4 0.12.0 · R42 ZIP](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/releases/download/1.0/Xingyao14-USB4-R48-Offline-1.0.zip) · [安装与回退](Tahoe/README.md) · [星耀整机索引](https://github.com/toamdou/xingyao14-macos-tahoe)
 
 **离线安装** · 完整解压 Release 的 Offline ZIP，双击包内 `Install.command`，授权一次即可。无需联网、开发工具或预装 Python。仓库根目录脚本仅接受同目录的离线 ZIP。
 
+R76 增加空闲端口复查、直连 UUID 和 LOGIN 校验、网络环读回、链路聚合回滚及 PCIe 重试上限。主动版检查 `00:08.3` 父桥，早期桥探测依赖有效的 ACPI MCFG。双机联网仍待实机验收。
+
 ## 历史发行包硬件与版本
 
 P916F-HPT-R，Ryzen 7 H 255，子系统 `1d05:e005`。两路 NHI 为 `1022:1668` 和 `1022:1669`，对应 GP11 / GP12，桥为 `1022:14ef`。R42 的 OpenUSB4 0.12.0 构建 UUID 前缀为 `CB7FCA4C`。
+
+R76 增加空闲端口复查、直连 UUID 和 LOGIN 校验、网络环读回、链路聚合回滚及 PCIe 重试上限。主动版检查 `00:08.3` 父桥，早期桥探测依赖有效的 ACPI MCFG。双机联网仍待实机验收。
 
 ## 历史发行包安装
 

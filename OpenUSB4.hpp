@@ -138,6 +138,13 @@ private:
     void connectBranch(USB4PortSlot *,unsigned route,uint8_t lane,uint8_t cap,const USB4RouterProbe &);
     phoenix::DmaPath fDmaPath={};
     bool fOwnPid=false;
+    bool peerPortReady(USB4PortSlot *slot);
+    unsigned fPeerGeneration=0, fPeerRequests=0, fPeerSequences=0;
+    unsigned fIdleChecks=0;
+    bool fBondUncertain=false;
+    void reportPeer();
+    unsigned fLoginCommand=0, fLoginSequence=0;
+    bool fPeerPublished=false,fDromAttempted=false;
     bool restoreDmaPath(bool sleep);
     bool phoenixPathIO(bool write,const phoenix::Path::Entry &e,unsigned i,uint32_t *words,bool sleep=false);
     bool phoenixUndo(bool sleep=false,bool departed=false);
@@ -325,7 +332,6 @@ private:
     uint32_t fTbipLastNotify1;
     uint64_t fLastOutUptime;
     uint64_t fLastOutToRxUs;
-    uint64_t fTbipLastStatsNs;
     uint32_t fIrqCount;
     uint32_t fEventCount;
     uint32_t fPollRxCount;
@@ -431,8 +437,6 @@ private:
     uint8_t  fXdLastRespType;
     uint32_t fXdLastRespErr;
     uint32_t fXdLastRespLen;
-    uint32_t fTbipLastRespType;
-    uint32_t fTbipLastRespStatus;
     uint32_t fTbipConnectCooldown;
     uint32_t fXdTxCount;
     uint32_t fXdTxDropCount;

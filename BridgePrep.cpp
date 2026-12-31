@@ -8,8 +8,7 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
-#include <architecture/i386/pio.h>
-#include <i386/machine_routines.h>
+#include <IOKit/IOMemoryDescriptor.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
@@ -55,28 +54,50 @@ struct BridgePrepStats {
     uint8_t  lastAmdRpFn;
 };
 
-static inline uint32_t pciCfgRead32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg) {
-    uint32_t addr = 0x80000000U
-                  | (static_cast<uint32_t>(bus) << 16)
-                  | (static_cast<uint32_t>(dev & 0x1fU) << 11)
-                  | (static_cast<uint32_t>(fn & 0x7U) << 8)
-                  | (static_cast<uint32_t>(reg & 0xfcU));
-    boolean_t prevInt = ml_set_interrupts_enabled(false);
-    uint32_t savedAddr = inl(0xCF8);
-    outl(0xCF8, addr);
-    uint32_t val = inl(0xCFC);
-    outl(0xCF8, savedAddr);
-    ml_set_interrupts_enabled(prevInt);
-    return val;
-}
+// Each probe maps one ECAM bus at a time. No shared CF8/CFC selector or
+// fallback to legacy port I/O when firmware does not describe this segment.
+struct EarlyConfig {
+    uint64_t base=0;
+    unsigned first=0,last=0,current=256;
+    IOMemoryMap *window=nullptr;
+    ~EarlyConfig() {OSSafeReleaseNULL(window);}
+    bool open(const OSData *table,unsigned root) {
+        if (!table) return false;
+        auto bytes=static_cast<const uint8_t *>(table->getBytesNoCopy());
+        auto size=table->getLength();
+        if (!bytes || size<60 || (size-44)%16 || memcmp(bytes,"MCFG",4)) return false;
+        uint32_t length=0;memcpy(&length,bytes+4,4);
+        if (length!=size) return false;
+        uint8_t sum=0;for(unsigned i=0;i<size;++i) sum+=bytes[i];
+        if (sum) return false;
+        for (unsigned i=44;i<size;i+=16) {
+            if (bytes[i+8] || bytes[i+9] || root<bytes[i+10] || root>bytes[i+11]) continue;
+            if (base) return false;
+            memcpy(&base,bytes+i,8);first=bytes[i+10];last=bytes[i+11];
+            if (!base || (base&0xfffff) || base>~0ull-0x10000000ull) return false;
+        }
+        return base!=0;
+    }
+    uint32_t pciCfgRead32(uint8_t bus,uint8_t dev,uint8_t fn,uint8_t reg) {
+        if (bus<first || bus>last || dev>=32 || fn>=8 || (reg&3)) return ~0u;
+        if (current!=bus) {
+            OSSafeReleaseNULL(window);current=bus;
+            auto md=IOMemoryDescriptor::withAddressRange(base+(uint64_t(bus)<<20),1u<<20,kIODirectionIn,nullptr);
+            if (!md) return ~0u;
+            window=md->map(kIOMapInhibitCache|kIOMapReadOnly);md->release();
+        }
+        if (!window || !window->getVirtualAddress() || window->getLength()!=(1u<<20)) return ~0u;
+        auto addr=window->getVirtualAddress()+(unsigned(dev)<<15)+(unsigned(fn)<<12)+reg;
+        return *reinterpret_cast<volatile const uint32_t *>(addr);
+    }
 
-static inline uint8_t pciCfgRead8(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg) {
+inline uint8_t pciCfgRead8(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg) {
     uint32_t v = pciCfgRead32(bus, dev, fn, reg & 0xfcU);
     return static_cast<uint8_t>((v >> ((reg & 3U) * 8U)) & 0xffU);
 }
 
 // Returns PCIe Capability Device/Port Type (0x0..0xf), or 0xff if no PCIe cap.
-static uint8_t findPciePortType(uint8_t bus, uint8_t dev, uint8_t fn) {
+uint8_t findPciePortType(uint8_t bus, uint8_t dev, uint8_t fn) {
     uint32_t cmdSts = pciCfgRead32(bus, dev, fn, 0x04);
     if (!(cmdSts & (1U << 20))) { // PCI Status bit 4: Capabilities List
         return 0xffU;
@@ -202,7 +223,7 @@ static IORegistryEntry *createDTChild(IORegistryEntry *parent, const char *name,
     return entry;
 }
 
-static int8_t findMapleRidgeXhciDsb(uint8_t upsbSecBus, uint8_t upsbSubBus) {
+int8_t findMapleRidgeXhciDsb(uint8_t upsbSecBus, uint8_t upsbSubBus) {
     for (uint8_t d = 0; d < 32; d++) {
         uint32_t vd = pciCfgRead32(upsbSecBus, d, 0, 0x00);
         if ((vd & 0xffffU) == 0xffffU) {
@@ -321,7 +342,7 @@ static void injectMapleRidgeDT(IORegistryEntry *acpiRoot, const PciHop *path,
           upsbDid, path[0].dev, path[0].fn, static_cast<int>(xhciDsbDev));
 }
 
-static void scanBusForMapleRidge(IORegistryEntry *acpiRoot, uint8_t bus,
+void scanBusForMapleRidge(IORegistryEntry *acpiRoot, uint8_t bus,
                                  PciHop *path, uint8_t depth,
                                  bool *visitedBus, BridgePrepStats *stats) {
     if (visitedBus[bus] || depth >= kMaxBridgeDepth) {
@@ -377,14 +398,15 @@ static void scanBusForMapleRidge(IORegistryEntry *acpiRoot, uint8_t bus,
     }
 }
 
-static unsigned amdPhoenixNhiMask() {
+unsigned amdPhoenixNhiMask() {
     unsigned present=0;
-    // Same identification as phoenix::match() in Phoenix.hpp, read from raw
-    // config space (no IOPCIDevice exists yet at BridgePrep time). NHI0/NHI1
-    // sit behind the GP19 bridge on Phoenix (secondary bus 0xc3 on P916F),
-    // not on the host bus, so probe every bus for the dev0 fn5/fn6 pattern
-    // instead of only _BBN. Absent buses read back as all-ones and skip.
-    for (uint32_t bus = 0; bus < 256; bus++) {
+    // The NHI functions must be siblings under the Phoenix 00:08.3 bridge.
+    const auto id=pciCfgRead32(0,8,3,0);
+    const auto buses=pciCfgRead32(0,8,3,0x18);
+    const unsigned bus=(buses>>8)&255;
+    if ((id&0xffff)!=kAmdPciVendorId || !bus || buses==~0u || (buses&255) || bus>((buses>>16)&255) ||
+        (pciCfgRead32(0,8,3,8)>>8)!=kPciBridgeClassCode || ((pciCfgRead32(0,8,3,12)>>16)&127)!=1) return 0;
+    {
         for (uint8_t fn = 5; fn <= 6; fn++) {
             uint32_t vd = pciCfgRead32(static_cast<uint8_t>(bus), 0, fn, 0x00);
             if ((vd & 0xffffu) != kAmdPciVendorId) continue;
@@ -459,7 +481,7 @@ static void injectAmdSwusDT(IORegistryEntry *acpiRoot, uint8_t rpDev, uint8_t rp
           rpDev, rpFn);
 }
 
-static void scanBusForAmdUsb4(IORegistryEntry *acpiRoot, uint8_t bus,unsigned present,
+void scanBusForAmdUsb4(IORegistryEntry *acpiRoot, uint8_t bus,unsigned present,
                               BridgePrepStats *stats) {
     // The Titan Ridge device behind GPxx only appears after OpenUSB4
     // activates the PCIe tunnel, so SWUS cannot be probed via config space
@@ -496,6 +518,7 @@ static void scanBusForAmdUsb4(IORegistryEntry *acpiRoot, uint8_t bus,unsigned pr
     }
 }
 
+}; // EarlyConfig
 } // namespace
 
 IOService *OpenUSB4BridgePrep::probe(IOService *provider, SInt32 * /*score*/) {
@@ -544,9 +567,13 @@ IOService *OpenUSB4BridgePrep::probe(IOService *provider, SInt32 * /*score*/) {
     BridgePrepStats stats = {};
     stats.lastXhciDsb = -1;
 
-    scanBusForMapleRidge(provider, static_cast<uint8_t>(bbn), path, 0, visitedBus, &stats);
-    if (auto present=amdPhoenixNhiMask()) {
-        scanBusForAmdUsb4(provider, static_cast<uint8_t>(bbn), present, &stats);
+    EarlyConfig config;
+    if (!config.open(acpiRoot->getACPITableData("MCFG"),bbn)) {
+        provider->setProperty("OpenUSB4_BridgePrep","skipped_invalid_ecam");return nullptr;
+    }
+    config.scanBusForMapleRidge(provider, static_cast<uint8_t>(bbn), path, 0, visitedBus, &stats);
+    if (!bbn && PE_parse_boot_argn("-xyusb4cm",&dummy,sizeof(dummy))) {
+        if (auto present=config.amdPhoenixNhiMask()) config.scanBusForAmdUsb4(provider,0,present,&stats);
     }
 
     char diag[224];

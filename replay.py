@@ -15,14 +15,14 @@ code=r'''#include "Phoenix.hpp"
 #include <cstdio>
 #include <map>
 #include <set>
-'''+part(b,'constexpr uint16_t kAmdPci','static inline uint32_t pciCfgRead32')+r'''
+'''+part(b,'constexpr uint16_t kAmdPci','struct EarlyConfig')+r'''
 using IORegistryEntry=int;
 std::map<unsigned,unsigned> config;
 std::set<unsigned> selected;
 unsigned key(unsigned bus,unsigned dev,unsigned fn,unsigned off){return bus<<16|dev<<11|fn<<8|off;}
 uint32_t pciCfgRead32(uint8_t bus,uint8_t dev,uint8_t fn,uint8_t off){auto it=config.find(key(bus,dev,fn,off));return it==config.end()?~0u:it->second;}
 void injectAmdSwusDT(int*,uint8_t dev,uint8_t fn,BridgePrepStats*){selected.insert(dev*8+fn);}
-'''+part(b,'static inline uint8_t pciCfgRead8','static bool parseHexU64')+part(b,'static unsigned amdPhoenixNhiMask','static void injectAmdSwusDT')+part(b,'static void scanBusForAmdUsb4','} // namespace')+r'''
+'''+part(b,'inline uint8_t pciCfgRead8','static bool parseHexU64')+part(b,'unsigned amdPhoenixNhiMask','static void injectAmdSwusDT')+part(b,'void scanBusForAmdUsb4','}; // EarlyConfig')+r'''
 enum {kIOPCIProbeOptionNeedsScan=1,kIOPCIProbeOptionDone=2};
 struct Bridge {
     bool child=false,window=false;unsigned scans=0;
@@ -34,6 +34,7 @@ struct Bridge {
 struct USB4PortSlot {unsigned lane0CapOff=1,lane0Port=2,lastLaneState=7,hotPlugRetries=0;bool tunnelActive=false,xdomainActive=false,xdomainProbed=false,bootResetDone=false,adoptedTunnel=false,pciReady=false,ds2SwitchNode=false;Bridge *trpBridge=nullptr;};
 struct Timer {void setTimeoutMS(unsigned){}};
 struct OpenUSB4 {
+    unsigned fPeerRequests=0,fPeerSequences=0,fIdleChecks=0;
     struct PciPlan {unsigned generation,lane,host,hc,uc,up,device,dc,reserved,goal;} fPlan{};
     bool fRetryPCI=false,fRollbackPCI=false;
     unsigned fPciRetries=0,fRouterIdentity=1,fIdentityGeneration=0,fChildUp=3;
@@ -47,7 +48,7 @@ struct OpenUSB4 {
     bool routerIdentity(USB4PortSlot*,bool){fIdentityGeneration=fPortGeneration;return true;} void serviceProtocols(USB4PortSlot*){}
     bool releaseBranch(bool,bool){return true;}
     unsigned fPendingProbeMask=1,fPortCount=1,fXdRoute=0,fPortGeneration=0,state=2,attempts=0,removes=0;
-    bool fXdUp=false,fPhoenix=true,fSleeping=false,fDeparted=false,fPreservedPCI=false,ok=true,success=false;
+    bool fBondUncertain=false,fXdUp=false,fPhoenix=true,fSleeping=false,fDeparted=false,fPreservedPCI=false,ok=true,success=false;
     USB4PortSlot fPorts[1];phoenix::Path fPath={};uint32_t regs[7][2]={};unsigned writes=0;
     void setRx0InterruptMask(bool){} void publishLinkDiagnostics(const char*){} void setProperty(const char*,const char*){}
     unsigned fScanRetries=0;bool fRebuilt=false;Timer timer,*fHotPlugTimer=&timer;
@@ -81,8 +82,13 @@ int main(){
     for(unsigned bus=0;bus<256;bus++)for(unsigned fn=5;fn<=6;fn++)for(unsigned sub : {0xe0051d05u,0x12341022u,0u,~0u})for(unsigned valid=0;valid<2;valid++){
         config.clear();selected.clear();auto n=key(bus,0,fn,0);config[n]=0x16681022+((fn-5)<<16);config[n+8]=valid?0x0c034000:0x0c033000;config[n+44]=sub;
         for(unsigned d=3;d<=5;d++){auto a=key(0,d,0,0);config[a]=0x1022;config[a+12]=0x00800000;a+=256;config[a]=0x14ef1022;config[a+12]=0x10000;config[a+8]=0x06040000;config[a+4]=1u<<20;config[a+0x34]=0x60;config[a+0x60]=0x400010;}
-        auto mask=amdPhoenixNhiMask();assert(mask==(valid<<(fn-5)));BridgePrepStats stats={};scanBusForAmdUsb4(nullptr,0,mask,&stats);
-        assert(selected.size()==valid && (!valid || selected.count((fn-2)*8+1)));
+        auto gp=key(0,8,3,0);config[gp]=0x14eb1022;config[gp+8]=0x06040000;config[gp+12]=0x10000;config[gp+24]=(bus<<8)|(bus<<16);
+        unsigned expected=valid && bus;
+        auto mask=amdPhoenixNhiMask();assert(mask==(expected<<(fn-5)));BridgePrepStats stats={};scanBusForAmdUsb4(nullptr,0,mask,&stats);
+        if (bus==255 && valid) assert(mask==(1u<<(fn-5)));
+        config[gp+24]=~0u;assert(!amdPhoenixNhiMask());
+        config[gp+24]=0x00ffff00;config[gp+8]=0x0c033000;assert(!amdPhoenixNhiMask());
+        assert(selected.size()==expected && (!expected || selected.count((fn-2)*8+1)));
     }
     OpenUSB4 a,b;a.ok=false;a.hot();assert(a.fPendingProbeMask && !a.attempts);
     b.hot();assert(b.fPendingProbeMask && b.attempts==1);b.success=true;b.hot();assert(!b.fPendingProbeMask && b.attempts==2);
