@@ -82,13 +82,11 @@ void tbSetPortLinkProperties(IOThunderboltPort *portNode,
     // USB4 register encodings match SPThunderboltReporter decoders directly:
     // Speed bits: 0x8 = 10 Gb/s (Gen2), 0x4 = 20 Gb/s (Gen3), 0x2 = 40 Gb/s (Gen4)
     // Width bits: 0x1 = x1 lane, 0x2 = x2 dual-lane bonded
-    uint32_t effSupSpeed = (supSpeed != 0) ? supSpeed : 0x0cU; // Gen2 + Gen3 (up to 20 Gb/s/lane)
-    if (maxSupSpeed != 0 && effSupSpeed > maxSupSpeed) {
-        effSupSpeed = maxSupSpeed; // Thunderbolt 3 (Alpine Ridge): 10 Gb/s/lane only
-    }
-    uint32_t effSupWidth = (supWidth != 0) ? supWidth : 0x03U; // x1 + x2 (up to 40 Gb/s total)
-    portNode->setProperty("Supported Link Speed", static_cast<unsigned long long>(effSupSpeed), 32);
-    portNode->setProperty("Supported Link Width", static_cast<unsigned long long>(effSupWidth), 32);
+    if (maxSupSpeed) supSpeed=maxSupSpeed;
+    if (supSpeed) portNode->setProperty("Supported Link Speed",uint64_t(supSpeed),32);
+    else portNode->removeProperty("Supported Link Speed");
+    if (supWidth) portNode->setProperty("Supported Link Width",uint64_t(supWidth),32);
+    else portNode->removeProperty("Supported Link Width");
     portNode->setProperty("Supported Link Modes", static_cast<unsigned long long>(0x01U), 32);
     portNode->setProperty("Current Link Speed", static_cast<unsigned long long>(curSpeed), 32);
     portNode->setProperty("Current Link Width", static_cast<unsigned long long>(curWidth), 32);
@@ -120,7 +118,7 @@ void tbSetSwitchProperties(IOThunderboltSwitch *swNode,
     swNode->setProperty("Upstream Port Number", static_cast<unsigned long long>(upstreamPort), 32);
     if (vendorName && vendorName[0] != '\0') {
         swNode->setProperty("Device Vendor Name", vendorName);
-    }
+    } else swNode->removeProperty("Device Vendor Name");
     if (modelName && modelName[0] != '\0') {
         swNode->setProperty("Device Model Name", modelName);
     }
@@ -130,7 +128,7 @@ void tbSetSwitchProperties(IOThunderboltSwitch *swNode,
 }
 
 const char *tbLookupVendorName(uint16_t vid) {
-    if (vid==0x1022) return "AMD";
+
     switch (vid) {
         case 0x8086:
         case 0x8087: return "Intel";
@@ -141,12 +139,14 @@ const char *tbLookupVendorName(uint16_t vid) {
         case 0x2109: return "VIA Labs";
         case 0x0bda: return "Realtek";
         case 0x0451: return "Texas Instruments";
+        case 0x0438:
         case 0x1022: return "AMD";
-        default:     return "USB4";
+        default:     return "";
     }
 }
 
 const char *tbLookupModelName(uint16_t vid, uint16_t did) {
+    if (vid==0x0438 && did==0x020a) return "AMD Phoenix USB4 Host Router";
     if (const char *hostName = usb4LookupHostRouterName(vid, did)) {
         return hostName;
     }

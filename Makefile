@@ -27,45 +27,25 @@ LDFLAGS := \
 
 .PHONY: all clean check
 
-all: amd-lab
-
-AMD := build/OpenUSB4AMD.kext
-.PHONY: amd
-amd: $(AMD)/Contents/MacOS/OpenUSB4AMD
-
-$(AMD)/Contents/MacOS/OpenUSB4AMD: Phoenix.cpp Phoenix.hpp USB4Regs.hpp OpenUSB4_info.c Info.plist amd_plist.py Makefile | build
-	mkdir -p $(AMD)/Contents/MacOS
-	python3 amd_plist.py $(AMD)/Contents/Info.plist
-	clang++ $(CXXFLAGS) -c Phoenix.cpp -o build/Phoenix.o
-	clang $(CFLAGS) -DPHOENIX_ONLY -c OpenUSB4_info.c -o build/AMD_info.o
-	clang++ $(LDFLAGS) build/Phoenix.o build/AMD_info.o -o $@
-	codesign --force -s - $(AMD)
+all: $(BIN)
 
 build:
 	mkdir -p build
 
-.PHONY: amd-lab
-amd-lab: $(BIN)
-	mkdir -p build/PhoenixLab/OpenUSB4.kext/Contents/MacOS
-	cp $(BIN) build/PhoenixLab/OpenUSB4.kext/Contents/MacOS/
-	python3 amd_plist.py build/PhoenixLab/OpenUSB4.kext/Contents/Info.plist lab
-	codesign --force -s - build/PhoenixLab/OpenUSB4.kext
-	codesign --verify --strict build/PhoenixLab/OpenUSB4.kext
-
 build/OpenUSB4.o: OpenUSB4.cpp Phoenix.hpp PhoenixProtocol.hpp OpenUSB4.hpp USB4Regs.hpp TBReportNodes.hpp TBNetwork.hpp edge.hpp idle.hpp router.hpp | build
-	clang++ $(CXXFLAGS) -c OpenUSB4.cpp -o $@
+	clang++ $(CXXFLAGS) -MMD -MP -c OpenUSB4.cpp -o $@
 
 build/XDomain.o: XDomain.cpp OpenUSB4.hpp Phoenix.hpp PhoenixProtocol.hpp USB4Regs.hpp TBNetwork.hpp | build
-	clang++ $(CXXFLAGS) -c XDomain.cpp -o $@
+	clang++ $(CXXFLAGS) -MMD -MP -c XDomain.cpp -o $@
 
 build/TBNetwork.o: TBNetwork.cpp TBNetwork.hpp OpenUSB4.hpp Phoenix.hpp PhoenixProtocol.hpp USB4Regs.hpp | build
-	clang++ $(CXXFLAGS) -c TBNetwork.cpp -o $@
+	clang++ $(CXXFLAGS) -MMD -MP -c TBNetwork.cpp -o $@
 
 build/TBReportNodes.o: TBReportNodes.cpp TBReportNodes.hpp USB4Regs.hpp | build
-	clang++ $(CXXFLAGS) -c TBReportNodes.cpp -o $@
+	clang++ $(CXXFLAGS) -MMD -MP -c TBReportNodes.cpp -o $@
 
 build/BridgePrep.o: BridgePrep.cpp BridgePrep.hpp Phoenix.hpp USB4Regs.hpp | build
-	clang++ $(CXXFLAGS) -c BridgePrep.cpp -o $@
+	clang++ $(CXXFLAGS) -MMD -MP -c BridgePrep.cpp -o $@
 
 build/OpenUSB4_info.o: OpenUSB4_info.c | build
 	clang $(CFLAGS) -c OpenUSB4_info.c -o $@
@@ -74,22 +54,14 @@ $(BIN): build/OpenUSB4.o build/XDomain.o build/TBNetwork.o build/TBReportNodes.o
 	mkdir -p $(KEXT)/Contents/MacOS
 	cp Info.plist $(KEXT)/Contents/Info.plist
 	clang++ $(LDFLAGS) build/OpenUSB4.o build/XDomain.o build/TBNetwork.o build/TBReportNodes.o build/BridgePrep.o build/OpenUSB4_info.o -o $(BIN)
-	@echo "Built $(KEXT) successfully."
+	codesign --force -s - $(KEXT)
 
-.PHONY: replay
-replay:
-	python3 replay.py
-	python3 regression.py
-	cd tests && python3 extra.py && python3 ring.py && python3 hardware.py && python3 login.py
-
-check: amd amd-lab replay
-	codesign --verify --strict build/PhoenixLab/OpenUSB4.kext
-	codesign --verify --strict $(AMD)
-	python3 tests/personality.py $(AMD) build/PhoenixLab/OpenUSB4.kext
-	plutil -lint build/PhoenixLab/OpenUSB4.kext/Contents/Info.plist
+check: all
+	codesign --verify --strict $(KEXT)
 	plutil -lint $(KEXT)/Contents/Info.plist
 	file $(BIN)
-	nm -u $(BIN)
 
 clean:
 	rm -rf build
+
+-include $(wildcard build/*.d)

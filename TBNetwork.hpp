@@ -52,6 +52,7 @@ public:
     void deliverRx(const uint8_t *data, uint32_t len);
     void publishStats();
     void setLinkUp(bool up);
+    void refreshLinkRate();
     void wakeQueue();
     bool isLinkUp() const { return fLinkUp; }
     // fEnabled is set by IONetworkInterface::enable() -> TBNetController::enable().

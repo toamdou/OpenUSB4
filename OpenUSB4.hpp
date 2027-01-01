@@ -16,6 +16,7 @@
 #include "Phoenix.hpp"
 #include "PhoenixProtocol.hpp"
 #include "TBReportNodes.hpp"
+#include "XDomainProperties.hpp"
 
 class TBNetController;
 
@@ -143,6 +144,14 @@ private:
     unsigned fIdleChecks=0;
     bool fBondUncertain=false;
     void reportPeer();
+    void clearPeerReport();
+    void servicePeerProperties();
+    void updatePeerRate(uint32_t link);
+    XDomainProperties fPeerProperties{};
+    unsigned fPropertySeq=0;
+    uint16_t fRouterVendor=0,fRouterDevice=0;
+    uint8_t fRouterRevision=0;
+    uint64_t fPeerRate=0;
     unsigned fLoginCommand=0, fLoginSequence=0;
     bool fPeerPublished=false,fDromAttempted=false;
     bool restoreDmaPath(bool sleep);
@@ -645,7 +654,7 @@ private:
     bool swCmDisconnectXDomain(bool sleep=false);
 
 public:
-    uint64_t networkCapacity() const {return fPhoenix?40000000000ULL:80000000000ULL;}
+    uint64_t networkCapacity() const {return fPhoenix?fPeerRate:80000000000ULL;}
     bool init(OSDictionary *dict = nullptr) override;
     IOService *probe(IOService *provider, SInt32 *score) override;
     bool start(IOService *provider) override;

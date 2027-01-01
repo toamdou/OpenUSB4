@@ -294,7 +294,7 @@ void TBNetController::applyTsoMtuAndNotify(IONetworkInterface *interface,
 }
 
 bool TBNetController::publishMedia() {
-    // Use the platform link ceiling. Use the standard Ethernet
+    // Use the standard Ethernet
     // autoselect + full-duplex medium so ifconfig/ifmedia reports a valid
     // medium instead of "<unknown type>" and the bridge can go active.
     OSDictionary *dict = OSDictionary::withCapacity(1);
@@ -318,6 +318,11 @@ bool TBNetController::publishMedia() {
     m->release();
     dict->release();
     return ok;
+}
+
+void TBNetController::refreshLinkRate() {
+    if (fLinkUp && fEnabled && fOwner)
+        setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,fActiveMedium,fOwner->networkCapacity());
 }
 
 void TBNetController::setLinkUp(bool up) {

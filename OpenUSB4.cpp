@@ -4024,8 +4024,8 @@ uint64_t OpenUSB4::readRouterUID(uint64_t route, uint16_t vid, uint16_t did, boo
 void OpenUSB4::readLaneLinkCaps(uint64_t route, uint8_t port, uint8_t capOff,
                                uint32_t *supSpeed, uint32_t *supWidth,
                                uint32_t *curSpeed, uint32_t *curWidth) {
-    if (supSpeed) *supSpeed = 0x0cU; // Gen2 + Gen3 (up to 20 Gb/s/lane)
-    if (supWidth) *supWidth = 0x03U; // x1 + x2
+    if (supSpeed && !fPhoenix) *supSpeed = 0x0cU; // Gen2 + Gen3 (up to 20 Gb/s/lane)
+    if (supWidth && !fPhoenix) *supWidth = 0x03U; // x1 + x2
     if (curSpeed) *curSpeed = 0;
     if (curWidth) *curWidth = 0;
 
@@ -4033,7 +4033,7 @@ void OpenUSB4::readLaneLinkCaps(uint64_t route, uint8_t port, uint8_t capOff,
         return;
     }
     uint32_t lc[2] = {0, 0};
-    if (!cfgRead(route, kUSB4SpacePort, port, capOff, 2, lc, 150)) {
+    if (!cfgRead(route, kUSB4SpacePort, port, capOff, 2, lc, 150) || lc[0]==~0u || lc[1]==~0u) {
         return;
     }
     uint32_t sSpd = (lc[0] >> 16) & 0xfU;
@@ -4162,15 +4162,15 @@ void OpenUSB4::publishDownstreamTbNode(USB4PortSlot *slot, uint64_t dsRoute,
     // Refresh live Host Lane 0 speed & width (after lane bonding!)
     uint32_t hSpd0 = 0, hW0 = 0, hSupSpd0 = slot->lane0SupSpeed, hSupW0 = slot->lane0SupWidth;
     readLaneLinkCaps(0, slot->lane0Port, slot->lane0CapOff, &hSupSpd0, &hSupW0, &hSpd0, &hW0);
-    if (hSpd0 == 0) hSpd0 = 0x04U;
-    if (hW0 == 0)   hW0   = 0x01U;
+    if (!fPhoenix && !hSpd0) hSpd0 = 0x04U;
+    if (!fPhoenix && !hW0) hW0 = 0x01U;
     // Reflect actual negotiated speed/width on the active port
     tbSetPortLinkProperties(slot->hostLane0Node, slot->lane0Port, 0, slot->receptacleId,
-                            hSpd0, hW0, hSpd0, hW0,
+                            hSupSpd0, hSupW0, hSpd0, hW0,
                             (fIcmOps == kUSB4IcmOpsAlpineRidge) ? 0x08U : 0);
 
     // Read Downstream Lane 0 capabilities & live speed/width
-    uint32_t dsSupSpd0 = 0x0cU, dsSupW0 = 0x03U, dsCurSpd0 = hSpd0, dsCurW0 = hW0;
+    uint32_t dsSupSpd0 = 0, dsSupW0 = 0, dsCurSpd0 = hSpd0, dsCurW0 = hW0;
     readLaneLinkCaps(dsRoute, dsUpPort, dsLane0Cap, &dsSupSpd0, &dsSupW0, &dsCurSpd0, &dsCurW0);
     if (dsCurSpd0 == 0) dsCurSpd0 = hSpd0;
     if (dsCurW0 == 0)   dsCurW0   = hW0;
@@ -4188,7 +4188,7 @@ void OpenUSB4::publishDownstreamTbNode(USB4PortSlot *slot, uint64_t dsRoute,
     snprintf(lpName, sizeof(lpName), "IOThunderboltPort@%u", dsUpPort);
     linkPort->setName(lpName);
     tbSetPortLinkProperties(linkPort, dsUpPort, 0, 1,
-                            dsCurSpd0, dsCurW0, dsCurSpd0, dsCurW0);
+                            dsSupSpd0, dsSupW0, dsCurSpd0, dsCurW0);
     slot->dsLinkPortNode = linkPort;
 
     uint32_t mode=0;
@@ -4216,6 +4216,12 @@ void OpenUSB4::publishDownstreamTbNode(USB4PortSlot *slot, uint64_t dsRoute,
     dsSw->setName(isUsb4 ? "IOThunderboltSwitchUSB4" : "IOThunderboltSwitchType4");
     tbSetSwitchProperties(dsSw, 1, dsRoute, dsUid, dsVid, dsDid, dsRev,
                           dsReportVer, dsUpPort, vName, mName);
+    if (fPhoenix && !dsVid && !dsDid && fXdUp) {
+        // A host has no downstream switch header. Identity comes from XDP.
+        const char *keys[]={"Vendor ID","Device Vendor ID","Device ID","Device Model ID",
+                                "Device Model Revision","Device Vendor Name"};
+        for (auto key:keys) dsSw->removeProperty(key);
+    }
     slot->dsSwitchNode = dsSw;
 
     bumpTbGeneration();
@@ -4585,6 +4591,7 @@ void OpenUSB4::readRouterDromICM(uint64_t route, USB4RouterProbe *out) {
         uint8_t entryLen = drom[pos];
         uint8_t byte1    = drom[pos + 1];
         if (entryLen < 2U || pos + entryLen > totalSize) {
+            if (fPhoenix) return;
             break;
         }
         uint8_t entryType  = static_cast<uint8_t>((byte1 >> 7) & 0x01U); // 0 = GENERIC, 1 = PORT
@@ -4666,10 +4673,10 @@ void OpenUSB4::publishDownstream2TbNode(USB4PortSlot *slot, uint64_t route2, uin
     }
     removeDownstream2TbNode(slot);
 
-    uint32_t supSpd = 0x0cU, supW = 0x03U, curSpd = 0, curW = 0;
+    uint32_t supSpd = 0, supW = 0, curSpd = 0, curW = 0;
     readLaneLinkCaps(slot->lane0Port, downPort, downLaneCap, &supSpd, &supW, &curSpd, &curW);
-    if (curSpd == 0) curSpd = 0x04U;
-    if (curW == 0)   curW   = 0x01U;
+    if (!fPhoenix && !curSpd) curSpd = 0x04U;
+    if (!fPhoenix && !curW) curW = 0x01U;
 
     // Router 1 downstream lane port -> router 2 upstream port -> router 2 switch (Depth = 2)
     IOThunderboltPort *down = OSTypeAlloc(IOThunderboltPort);
@@ -4912,8 +4919,11 @@ void OpenUSB4::refreshChild(USB4PortSlot *slot) {
         if (info.hasDrom && routerIdentity(slot,false) && generation==fPortGeneration) {
             auto vid=info.dromVendorId?info.dromVendorId:uint16_t(fRouterModel);
             auto did=info.dromVendorId?info.dromModelId:uint16_t(fRouterModel>>16);
+            auto oldRev=OSDynamicCast(OSNumber,slot->dsSwitchNode->getProperty("Device Model Revision"));
+            auto oldVer=OSDynamicCast(OSNumber,slot->dsSwitchNode->getProperty("Thunderbolt Version"));
             tbSetSwitchProperties(slot->dsSwitchNode,1,slot->lane0Port,fRouterIdentity,vid,did,
-                info.hasDromRev?info.dromModelRev:0,0x20,fChildUp,
+                info.hasDromRev?info.dromModelRev:(oldRev?oldRev->unsigned8BitValue():0),
+                oldVer?oldVer->unsigned32BitValue():0x20,fChildUp,
                 info.vendorName[0]?info.vendorName:tbLookupVendorName(vid),
                 info.modelName[0]?info.modelName:tbLookupModelName(vid,did));
             bumpTbGeneration();setProperty("AMDDROM","verified");
@@ -5215,7 +5225,7 @@ bool OpenUSB4::bringUpDownstreamPCIe(USB4PortSlot *slot) {
         slot->adoptedTunnel = !fPreservedPCI;
         fChildLimit=aMaxPort;fChildUp=adpUpPort;
         setProperty("AMDPath", "adopted-preboot");
-        publishDownstreamTbNode(slot, dsRoute, aVid, aDid, livePciRev, aVer,
+        publishDownstreamTbNode(slot, dsRoute, aVid, aDid, uint8_t(adpSw[1]>>24), aVer,
                                 adpUpPort, dsLane0Cap,
                                 static_cast<uint8_t>(adpUpPort + 1), dsLane1Cap);
         checkEnumeration(slot);
@@ -5687,7 +5697,7 @@ void OpenUSB4::publishLinkDiagnostics(const char *tag) {
         }
         size_t rem = sizeof(buf) - static_cast<size_t>(pos);
         uint32_t lc[2] = {0, 0};
-        if (!cfgRead(0, kUSB4SpacePort, port, capOff, 2, lc, 120)) {
+        if (!cfgRead(0, kUSB4SpacePort, port, capOff, 2, lc, 120) || lc[0]==~0u || lc[1]==~0u) {
             int n = snprintf(buf + pos, rem, " %s=err", name);
             if (n > 0 && static_cast<size_t>(n) < rem) pos += n;
             return;
@@ -5699,6 +5709,8 @@ void OpenUSB4::publishLinkDiagnostics(const char *tag) {
         uint32_t cWid = (lc[1] >> 20) & 0x3fU;
         uint32_t sSpd = (lc[0] >> 16) & 0xfU;
         uint32_t sWid = (lc[0] >> 20) & 0x3fU;
+        if (fPhoenix && fXdUp && port==fXdRoute && st==2 && !fDeparted && fPeerGeneration==fPortGeneration)
+            updatePeerRate(lc[1]);
         uint32_t tSpd = lc[1] & 0xfU;
         uint32_t tWid = (lc[1] >> 4) & 0x3U;
         uint32_t ld = (lc[1] & USB4_LANE_CS_1_LD) ? 1 : 0;
@@ -5821,6 +5833,7 @@ bool OpenUSB4::enumerateHostRouterICM() {
     uint8_t rev      = static_cast<uint8_t>((sw[1] >> 24) & 0xffU);
     uint8_t tbVer    = static_cast<uint8_t>((sw[4] >> 24) & 0xffU);
     fHostUpPort = upPort;
+    fRouterVendor=vid;fRouterDevice=did;fRouterRevision=rev;
     initLocalHostUuid(vid, did);
     bool enabled     = (sw[3] & USB4_ROUTER_CS_3_V) != 0;
 
@@ -5962,6 +5975,7 @@ bool OpenUSB4::enumerateHostRouter() {
     uint8_t cmuv     = static_cast<uint8_t>((sw[4] >> 8) & 0xffU);
     uint8_t tbVer    = static_cast<uint8_t>((sw[4] >> 24) & 0xffU);
     fHostUpPort = upPort;
+    fRouterVendor=vid;fRouterDevice=did;fRouterRevision=rev;
     initLocalHostUuid(vid, did);
 
     LOG("HOST ROUTER SUCCESS! VID=0x%04x DID=0x%04x maxPort=%u up=%u cap=0x%02x rev=0x%02x en=%u cmuv=0x%02x ver=0x%02x",
@@ -6867,7 +6881,7 @@ void OpenUSB4::pollTimerFired(OSObject *owner, IOTimerEventSource *sender) {
     self->scheduleWatchdog();
 }
 
-// Phoenix active driver. Separate from the read-only OpenUSB4AMD target.
+// Phoenix connection manager.
 bool OpenUSB4::phoenixGrant() {
     auto sb=IORegistryEntry::fromPath("IOACPIPlane:/_SB");
     auto acpi=OSDynamicCast(IOACPIPlatformDevice,sb);
@@ -6950,9 +6964,9 @@ void OpenUSB4::phoenixClear() {
 }
 bool OpenUSB4::startPhoenix() {
     if (fControlHeld || fNetHeld) return false;
-    setProperty("AMDSourceRevision","R77");
+    setProperty("AMDSourceRevision","R78");
     fRestartPending=false;fRetiredMask[0]=fRetiredMask[1]=0;
-    fPeerPublished=fDromAttempted=false;
+    fPeerPublished=fDromAttempted=false;fPeerRate=0;fPeerProperties.reset();
     fIdleChecks=fPeerRequests=fPeerSequences=0;
     fRingRestarts=0;
     fDeparted=false;fRebuilt=false;fScanRetries=0;fNetworkRequested=false;
@@ -7061,7 +7075,7 @@ void OpenUSB4::phoenixRelease(bool sleep) {
         fPCIDevice->setProperty("AMDUSB4RxCP",uint64_t(readMMIO32(NHI_REG_RX_RING_BASE+8)),32);
     }
     teardownInterrupts();
-    if (fXdUp || fNetRingStarted) {tbipTearDown(false,sleep);fXdUp=false;}
+    if (fXdUp || fNetRingStarted) {tbipTearDown(false,sleep);fXdUp=false;clearPeerReport();}
     if (fDmaPath.used && fRingsStarted) restoreDmaPath(sleep);
     if (fOwnPid && fPortCount && fRingsStarted && !fDmaPath.used) usb4PortSetXDomain(&fPorts[0],false,sleep);
     tbipReleaseDmaBuffers();
@@ -7373,7 +7387,7 @@ IOReturn OpenUSB4::setPowerState(unsigned long powerStateOrdinal, IOService * /*
                     if (port.lastLaneState==7 && snapshot.state==ChildState::empty && !(snapshot.link&0x2000)) {
                         fDeparted=true;
                         fAwaitRemoval=false;
-                        if (fXdUp || fNetRingStarted) {tbipTearDown(false,true);fXdUp=false;}
+                        if (fXdUp || fNetRingStarted) {tbipTearDown(false,true);fXdUp=false;clearPeerReport();}
                         if (fDmaPath.used) restoreDmaPath(true);
                         if (!fDmaPath.used && fOwnPid) usb4PortSetXDomain(&port,false,true);
                         if (!fOwnPid && !fDmaPath.used && !fNetHeld) port.xdomainActive=port.xdomainProbed=false;

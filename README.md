@@ -3,7 +3,7 @@
 <p align="center"><b>面向 AMD Phoenix 双 USB4 控制器的 macOS 原生驱动</b><br>星耀 14 · Ryzen 7 H 255 · Dell WD19TB 雷雳 3 扩展坞 · Mac mini（M2）直连</p>
 
 <p align="center">
-  <a href="https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/tree/a5bdf36"><img alt="源码 R77" src="https://img.shields.io/badge/source-R77-2563eb"></a>
+  <a href="https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/tree/main"><img alt="源码 R78" src="https://img.shields.io/badge/source-R78-2563eb"></a>
   <img alt="macOS 26 Tahoe" src="https://img.shields.io/badge/macOS-26%20Tahoe-blue">
   <img alt="x86_64" src="https://img.shields.io/badge/arch-x86__64-lightgrey">
   <a href="LICENSE"><img alt="BSD 3-Clause" src="https://img.shields.io/badge/license-BSD--3--Clause-green"></a>
@@ -14,6 +14,17 @@
 基于 [Yuan Shuai 的 OpenUSB4](https://github.com/yuanshuai2017/OpenUSB4)，我将软件连接管理器（SW CM）适配到 AMD Phoenix 的两路 USB4 主机控制器。两口独立发现设备、建立隧道，并在 macOS「系统信息 → 雷雳/USB4」中显示各自的连接拓扑。
 
 **R77 实测** · 星耀 14 同时连接 Mac mini（M2）和 Dell WD19TB。扩展坞千兆网卡协商到全双工，双机完成 ThunderboltIP 登录，雷雳网桥进入 `active`。星耀端接收计数为 0，双向 IP 通信尚未跑通。
+
+## R78 更新
+
+| 项目 | 改动 |
+| --- | --- |
+| 双机身份 | 分页读取 XDomain 属性目录，按对端提供的内容更新厂商、型号、数字 ID 和修订号。收到属性变更通知后重新读取 |
+| 本机身份 | 使用主路由器的厂商 ID、设备 ID 和修订号回应查询 |
+| 链路速率 | 分开上报端口能力和协商值，`AMDPeerLinkBps` 记录当前链路速率，单位为 bit/s |
+| 构建 | `make` 生成单一驱动 `build/OpenUSB4.kext` |
+
+R78 已通过构建与离线检查。Mac mini（M2）实际返回的属性和系统信息显示效果待实机确认。
 
 ## 功能
 
@@ -26,7 +37,7 @@
 | 双机发现与登录 | Mac mini（M2）热插拔后完成 UUID 交换和双向 LOGIN，网络环启动，DMA 路径读回成功 | ✅ 已验证 |
 | 雷雳网桥传输 | `bridge0` 已激活，两端自分配 IP。星耀端采样为发送 98 包、接收 0 包、接收中断 0 次 | 🧪 接收待修复 |
 | 带线重启 | Mac mini（M2）曾停在登录阶段，重新插拔后恢复握手 | 🧪 恢复待修复 |
-| 双机双通道聚合 | 本次直连读到 `spd=8 w=1`，按单通道运行 | 🧪 待验证 |
+| 双机双通道聚合 | 本次直连读到 `spd=8 w=1`，单通道 10 Gb/s | 🧪 待验证 |
 | 原生 USB3 隧道、DP 输出、第二跳 PCIe | 已实现相应控制流程，实测范围见下表 | 🧪 待验证 |
 | 存储、睡眠与功耗 | NVMe 性能、长时间读写、反复换坞、睡眠恢复和空闲功耗 | 🧪 待验证 |
 | 级联与多屏 | 任意深度和多分支级联、多跳 USB3/DP、未配置子路由初始化、多屏同时分配带宽 | ⏳ 未实现 |
@@ -35,7 +46,7 @@
 
 上游列依据 [yuanshuai2017/OpenUSB4 中文说明 · 53a7029](https://github.com/yuanshuai2017/OpenUSB4/blob/53a7029d7f66fb86b9493cc3bba62519a2e96c1a/README_CN.md)。SW CM 由驱动管理连接，ICM 由控制器固件管理连接。
 
-| 对比项 | 原仓库 · Intel | 本分支 · AMD Phoenix R77 |
+| 对比项 | 原仓库 · Intel | 本分支 · AMD Phoenix R78 |
 | --- | --- | --- |
 | 控制器 | Intel 集成雷雳 4 / USB4、独立 Maple Ridge 与 Alpine Ridge C | AMD `1022:1668`、`1022:1669`，星耀 14 实测，其他品牌待验证 |
 | 连接管理 | 按平台选择 SW CM 或固件 ICM | Phoenix 使用 SW CM，检查 `U4PC` 与平台、USB4 两组 `_OSC` 授权 |
@@ -98,18 +109,16 @@
 
 ## 安装与编译
 
-R77 从源码构建。开发环境为 macOS、Xcode Command Line Tools 和包含 `Kernel.framework` 的 macOS SDK。
+R78 从源码构建。开发环境为 macOS、Xcode Command Line Tools 和包含 `Kernel.framework` 的 macOS SDK。
 
 | 命令 | 产物或检查内容 |
 | --- | --- |
-| `make amd` | 只读探测版 `build/OpenUSB4AMD.kext` |
-| `make amd-lab` | 主动版 `build/PhoenixLab/OpenUSB4.kext` |
-| `make replay` | 模拟桥匹配、插拔、配置应答、DMA 故障和双机登录 |
-| `make check` | 构建两版，校验签名与匹配规则，执行离线回放 |
+| `make` | 构建并签名 `build/OpenUSB4.kext` |
+| `make check` | 构建驱动，检查签名、Info.plist 和二进制架构 |
 
-1. 备份可启动 EFI。将选定的 kext 放入 `EFI/OC/Kexts/`，在 `config.plist` 的 `Kernel → Add` 中启用对应条目。只读版、主动版和 XYNHI 对同一控制器三选一。
-2. 主动版在 OpenCore 的 `boot-args` 中加入下方参数。使用按 UUID 绑定驱动的电源服务时，同步更新 OpenUSB4 的 UUID。
-3. 重启后在 IORegistry 中核对 `AMDSourceRevision=R77` 和两路 `AMDMode`。详细步骤见[验收说明](验收说明.md)。
+1. 备份 EFI，将 `OpenUSB4.kext` 放入 `EFI/OC/Kexts/`，在 `Kernel → Add` 中启用，停用匹配同一控制器的其他驱动。
+2. 在 OpenCore 的 `boot-args` 中加入下方参数。使用按 UUID 绑定驱动的电源服务时，同步更新 OpenUSB4 的 UUID。
+3. 重启后在 IORegistry 中核对 `AMDSourceRevision=R78` 和两路 `AMDMode`。连接另一台主机后，`AMDPeerProperties=received` 表示已解析对端身份，可在雷雳设备节点查看 `XDomainUUID` 和对端提供的字段。
 
 ### 启动参数
 
@@ -132,12 +141,10 @@ R77 从源码构建。开发环境为 macOS、Xcode Command Line Tools 和包含
 
 ## 验证与反馈
 
-R77 已通过 `make check`。离线回放覆盖 4096 组桥匹配、100 次模拟换坞和全部 16 种登录收发序列组合。
-
 提交 [Issue](https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/issues) 时，请附上 CPU、主板、macOS 版本、端口参数、外设型号、连接顺序和以下命令的输出。
 
 ```sh
-ioreg -r -c OpenUSB4 -d1 -l -w0 | grep -E 'AMDSourceRevision|AMDMode|AMDDiscovery|AMDPath|AMDLogin|Stage3_Lane|Stage7_(Paths|RxCount|TxCount)'
+ioreg -r -c OpenUSB4 -d1 -l -w0 | grep -E 'AMDSourceRevision|AMDMode|AMDDiscovery|AMDPeerProperties|AMDPeerLinkBps|AMDPath|AMDLogin|Stage3_Lane|Stage7_(Paths|RxCount|TxCount)'
 system_profiler SPThunderboltDataType
 ifconfig bridge0
 ```

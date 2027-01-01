@@ -152,8 +152,8 @@ void OpenUSB4::xdomainBuildPropertyBlock() {
 
     // Root dir: 7 entries (28 dwords) + 2 dword header.
     // Data/text area starts at dword 30:
-    //   vendorid text "macOS" (2 dwords) @ dword 30
-    //   deviceid text "USB4"  (2 dwords) @ dword 32
+    //   vendorid text (2 dwords) @ dword 30
+    //   deviceid text "macOS"  (2 dwords) @ dword 32
     //   padding 1 dword @ 34
     //   network child dir (uuid 4 dwords + 4 entries 16 dwords) @ dword 35..54
     const uint32_t kRootEntries = 7;
@@ -183,22 +183,22 @@ void OpenUSB4::xdomainBuildPropertyBlock() {
     // Local max hop id cached from the host router lane adapter port header.
     uint32_t localMaxHop = (fLocalMaxHop >= 1 && fLocalMaxHop <= 0x3ffU) ? fLocalMaxHop : 15;
 
-    putEntry(0, "vendorid", TB_PROP_TYPE_VALUE, 1, 0x1d6b); // Linux vendor id
+    putEntry(0, "vendorid", TB_PROP_TYPE_VALUE, 1, fRouterVendor);
     putEntry(1, "vendorid", TB_PROP_TYPE_TEXT,  2, 30);
-    putEntry(2, "deviceid", TB_PROP_TYPE_VALUE, 1, 0x0004);
+    putEntry(2, "deviceid", TB_PROP_TYPE_VALUE, 1, fRouterDevice);
     putEntry(3, "deviceid", TB_PROP_TYPE_TEXT,  2, 32);
-    putEntry(4, "devicerv", TB_PROP_TYPE_VALUE, 1, 0x80000100U);
+    putEntry(4, "devicerv", TB_PROP_TYPE_VALUE, 1, fRouterRevision);
     putEntry(5, "maxhopid", TB_PROP_TYPE_VALUE, 1, localMaxHop);
     putEntry(6, "network",  TB_PROP_TYPE_DIRECTORY, kChildLen, kChildOff);
 
     // Text payloads (format_dwdata = per-dword swap in block memory)
     uint8_t tmp[8];
     bzero(tmp, sizeof(tmp));
-    memcpy(tmp, "macOS", 5);
+    memcpy(tmp, fPhoenix?"AMD":"Intel", fPhoenix?3:5);
     usb4SwapDwords(tmp, 8);
     memcpy(b + 30 * 4, tmp, 8);
     bzero(tmp, sizeof(tmp));
-    memcpy(tmp, "USB4", 4);
+    memcpy(tmp, "macOS", 5);
     usb4SwapDwords(tmp, 8);
     memcpy(b + 32 * 4, tmp, 8);
 
@@ -342,6 +342,7 @@ void OpenUSB4::xdomainOnConnect(const uint8_t *localUuid, const uint8_t *remoteU
         return;
     }
     if (fXdUp) {
+        if (fPhoenix) return; // A new UUID requires a fresh port discovery.
         tbipStop();
     }
     memcpy(fXdLocalUuid, localUuid, 16);
@@ -372,6 +373,9 @@ void OpenUSB4::xdomainOnConnect(const uint8_t *localUuid, const uint8_t *remoteU
     if (fPhoenix) {
         fPorts[0].xdomainActive=true;
         fPeerGeneration=fPortGeneration;fPeerSequences=0;
+        clearPeerReport();
+        removeProperty("AMDPeerReject");
+        setProperty("AMDPeerProperties","pending");
         setProperty("AMDDiscovery","peer-identified");
         recordStage("peer-identified");
     }
@@ -469,6 +473,17 @@ void OpenUSB4::xdomainOnConnect(const uint8_t *localUuid, const uint8_t *remoteU
     }
 }
 
+void OpenUSB4::clearPeerReport() {
+    fPeerProperties.reset();
+    fPeerRate=0;
+    fXdPendLinkReq=0;
+    const char *keys[]={"AMDPeerProperties","AMDPeerLinkBps","AMDLoginReply","AMDReportedProtocol",
+        "Stage7_TbipPeerMac","Stage7_TbipLoginRecv","Stage7_TbipLoginSent","Stage7_TbipRemoteTxPath",
+        "Stage7_TbipLoginRespRecv","Stage7_TbipLoginRespStatus","Stage7_TbipLoginGiveUp",
+        "Stage7_LoginReqInfo","Stage7_LoginRespInfo","Stage7_TbipRxLoginHdr","Stage7_LinkStatusResp"};
+    for (auto key:keys) removeProperty(key);
+}
+
 void OpenUSB4::xdomainOnDisconnect() {
     if (!fXdUp) {
         return;
@@ -476,6 +491,8 @@ void OpenUSB4::xdomainOnDisconnect() {
     if (fPhoenix) {
         if (fPeerPublished && fPortCount && !fPorts[0].tunnelActive) removeDownstreamTbNode(&fPorts[0]);
         if (fPortCount) fPorts[0].xdomainActive=false;
+        clearPeerReport();
+        setProperty("AMDLogin","disconnected");
         fPeerPublished=false;fPeerRequests=fPeerSequences=fLoginCommand=0;
         setProperty("AMDDiscovery","peer-disconnected");
     }
@@ -489,6 +506,17 @@ void OpenUSB4::xdomainOnDisconnect() {
     LOG("XDomain: disconnected");
 }
 
+void OpenUSB4::updatePeerRate(uint32_t link) {
+    const unsigned width=(link>>20)&63, speed=(link>>16)&15;
+    const unsigned gbps=speed==8?10:speed==4?20:speed==2?40:0;
+    if ((width!=1 && width!=2) || !gbps) return;
+    uint64_t rate=uint64_t(width)*gbps*1000000000ULL;
+    if (rate==fPeerRate) return;
+    fPeerRate=rate;
+    setProperty("AMDPeerLinkBps",rate,64);
+    if (fNetController && fTbipPathsActive) fNetController->refreshLinkRate();
+}
+
 // Run outside RX dispatch. Never read a switch header from another host.
 void OpenUSB4::reportPeer() {
     if (!fPortCount || fPeerPublished || !fXdUp || fDeparted || fSleeping || ringBlocked() ||
@@ -498,12 +526,17 @@ void OpenUSB4::reportPeer() {
     if (!cfgRead(0,kUSB4SpacePort,slot.lane0Port,slot.lane0CapOff+1,1,&link,100) ||
         ((link>>26)&15)!=2 || !cfgRead(0,kUSB4SpacePort,slot.lane0Port,slot.usb4CapOff+USB4_PORT_CS_18,1,&mode,100) ||
         mode==~0u || fDeparted || fPeerGeneration!=fPortGeneration || !fXdUp) return;
+    updatePeerRate(link);
     uint64_t uid=0;memcpy(&uid,fXdRemoteUuid,sizeof(uid));
     if (!uid || uid==~0ull) return;
     publishDownstreamTbNode(&slot,fXdRoute,0,0,0,(mode&USB4_PORT_CS_18_TCM)?0x10:0x20,
                             1,0,0,0,"","XDomain Host",uid);
     fPeerPublished=slot.dsSwitchNode!=nullptr;
-    if (fPeerPublished) slot.dsSwitchNode->setProperty("XDomainUUID",fXdRemoteUuid,16);
+    if (fPeerPublished) {
+        slot.dsSwitchNode->setProperty("XDomainUUID",fXdRemoteUuid,16);
+        slot.dsSwitchNode->setProperty("UID Source","XDomain UUID prefix");
+        fPeerProperties.applied=false;
+    }
 }
 
 void OpenUSB4::xdomainTimerFired() {
@@ -532,6 +565,8 @@ void OpenUSB4::xdomainTimerFired() {
     if (!fXdUp) {
         return;
     }
+    if (fPhoenix && !fDeparted && !fSleeping && fPeerGeneration==fPortGeneration && !ringBlocked())
+        servicePeerProperties();
     // Linux tb_xdp_schedule_request(): XDP requests run on a workqueue, not in
     // the control-ring RX path. Process deferred link-state request here.
     if (fXdPendLinkReq) {
@@ -688,6 +723,52 @@ static void xdpFillHeader(uint8_t *pkt, uint64_t route, uint8_t seq, uint32_t ty
     xdPut32(pkt + 28, type);
 }
 
+// Metadata is optional. Never wait for a properties reply in the LOGIN or RX path.
+void OpenUSB4::servicePeerProperties() {
+    auto &props=fPeerProperties;
+    if (props.failed || props.applied || !fPortCount || fXdRoute!=fPorts[0].lane0Port) return;
+    if (props.complete) {
+        auto node=fPorts[0].dsSwitchNode;
+        if (!fPeerPublished || !node || fPorts[0].tunnelActive) return;
+        XDomainProperties::Identity id{};
+        if (!props.parse(id)) {
+            props.failed=true;setProperty("AMDPeerProperties","invalid-directory");return;
+        }
+        auto number=[&](const char *key,bool present,uint32_t value) {
+            if (present) node->setProperty(key,uint64_t(value),32);
+            else node->removeProperty(key);
+        };
+        number("Vendor ID",id.hasVendor,id.vendor);
+        number("Device Vendor ID",id.hasVendor,id.vendor);
+        number("Device ID",id.hasDevice,id.device);
+        number("Device Model ID",id.hasDevice,id.device);
+        number("Device Model Revision",id.hasRevision,id.revision);
+        if (id.vendorName[0]) node->setProperty("Device Vendor Name",id.vendorName);
+        else node->removeProperty("Device Vendor Name");
+        node->setProperty("Device Model Name",id.deviceName[0]?id.deviceName:"XDomain Host");
+        node->setProperty("XDomain Property Generation",uint64_t(props.generation),32);
+        props.applied=true;
+        setProperty("AMDPeerProperties","received");
+        bumpTbGeneration();
+        return;
+    }
+    if (props.delay) {--props.delay;return;}
+    if (props.attempts>=3) {
+        props.failed=true;props.waiting=false;setProperty("AMDPeerProperties","timeout");return;
+    }
+    uint8_t request[68]={};
+    fPropertySeq=(fPropertySeq+1)&3u;
+    xdpFillHeader(request,fXdRoute,uint8_t(fPropertySeq),TBXDP_PROPERTIES_REQUEST,sizeof(request));
+    memcpy(request+32,fXdLocalUuid,16);
+    memcpy(request+48,fXdRemoteUuid,16);
+    xdPut16(request+64,uint16_t(props.count));
+    const auto before=fXdTxCount;
+    xdomainSendPacket(kUSB4PkgXDomainReq,request,sizeof(request));
+    props.waiting=before!=fXdTxCount;
+    props.delay=3; ++props.attempts;
+    setProperty("AMDPeerProperties",props.waiting?"requested":"tx-failed");
+}
+
 void OpenUSB4::xdomainSendErrorResponse(uint64_t route, uint8_t seq, uint32_t error) {
     uint8_t pkt[36];
     bzero(pkt, sizeof(pkt));
@@ -744,6 +825,7 @@ void OpenUSB4::xdomainSendPropsResponse(uint64_t route, uint8_t seq,
     const uint8_t *reqSrcUuid = reqHost + 32;
     const uint8_t *reqDstUuid = reqHost + 48;
     uint16_t offset = xdGet16(reqHost + 64);
+    if (fPhoenix && (!fXdUp || route!=fXdRoute || memcmp(reqSrcUuid,fXdRemoteUuid,16))) return;
     if (memcmp(reqDstUuid, fXdLocalUuid, 16) != 0 &&
         memcmp(reqDstUuid, fXdRootUuid, 16) != 0) {
         char dst[48];
@@ -806,7 +888,7 @@ void OpenUSB4::xdomainSendLinkStatusResponse(uint64_t route, uint8_t seq) {
     if (!fIcmMode) {
         setRx0InterruptMask(true);
     }
-    if (!readOk) {
+    if (!readOk || val[0]==~0u || val[1]==~0u) {
         // Linux: ret && break -> no response sent
         setProperty("Stage7_LinkStatusResp", "read_fail");
         return;
@@ -833,7 +915,7 @@ void OpenUSB4::xdomainSendLinkStatusResponse(uint64_t route, uint8_t seq) {
         return;
     }
 
-    uint8_t pkt[44];
+    uint8_t pkt[40];
     bzero(pkt, sizeof(pkt));
     xdpFillHeader(pkt, route, seq, TBXDP_LINK_STATE_STATUS_RESP, sizeof(pkt));
     xdPut32(pkt + 32, 0); // status = success (tb_xdp_link_state_status_response)
@@ -1200,6 +1282,14 @@ void OpenUSB4::xdomainHandlePacket(uint8_t pdf, const uint32_t *beWords, uint32_
     }
     if (memcmp(protoUuid, kXdpUuid, 16) == 0) {
         if (pdf != kUSB4PkgXDomainReq) {
+            if (fPhoenix && type==TBXDP_PROPERTIES_RESPONSE) {
+                if (pdf!=kUSB4PkgXDomainResp || len<76 || !fXdUp || fPeerGeneration!=fPortGeneration ||
+                    route!=fXdRoute || !fPeerProperties.waiting || seq!=fPropertySeq ||
+                    memcmp(host+32,fXdRemoteUuid,16) || memcmp(host+48,fXdLocalUuid,16)) return;
+                if (!fPeerProperties.append(xdGet16(host+64),xdGet16(host+66),xdGet32(host+68),
+                                            host+72,(len-72)/4)) setProperty("AMDPeerProperties","invalid-page");
+                return;
+            }
             // XDP RESPONSE received
             uint32_t er = len >= 36 ? xdGet32(host + 32) : 0;
             fXdLastRespType = static_cast<uint8_t>(type);
@@ -1215,6 +1305,7 @@ void OpenUSB4::xdomainHandlePacket(uint8_t pdf, const uint32_t *beWords, uint32_
             // SW CM active XDomain discovery (Linux tb_xdp_uuid_request -> UUID_RESPONSE)
             if (!fIcmMode && fNetEnabled && type == TBXDP_UUID_RESPONSE && len >= 56 && route != 0) {
                 const uint8_t *remoteUuid = host + 32;
+                if (fPhoenix && fXdUp && route==fXdRoute && !memcmp(remoteUuid,fXdRemoteUuid,16)) return;
                 if (fPhoenix && (fPeerGeneration!=fPortGeneration || !(fPeerSequences&(1u<<seq)) ||
                     !phoenix::validPeer(remoteUuid,fSwCmLocalUuid))) {
                     setProperty("AMDPeerReject","invalid-uuid-or-tag");return;
@@ -1277,6 +1368,12 @@ void OpenUSB4::xdomainHandlePacket(uint8_t pdf, const uint32_t *beWords, uint32_
             xdomainSendPropsResponse(route, seq, host, len);
             break;
         case TBXDP_PROPERTIES_CHANGED_REQ:
+            if (fPhoenix) {
+                if (!fXdUp || len<48 || route!=fXdRoute || fPeerGeneration!=fPortGeneration ||
+                    memcmp(host+32,fXdRemoteUuid,16)) return;
+                fPeerProperties.reset();
+                setProperty("AMDPeerProperties","changed");
+            }
             xdomainSendPropsChangedResponse(route, seq);
             break;
         case TBXDP_LINK_STATE_STATUS_REQ:
