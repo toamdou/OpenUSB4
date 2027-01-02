@@ -1,5 +1,6 @@
 #ifndef OPENUSB4_HPP
 #define OPENUSB4_HPP
+#include "Wake79.hpp"
 
 #include <IOKit/IOService.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -129,6 +130,13 @@ private:
         Owner69(const Owner69&)=delete;
     };
     bool fXY42D3 = false, fXY42Idle = false;
+    // XY91: preserve NHI0/NHI1 PCI power context across true hardware S0i3.
+    bool fXY91Saved = false, fXY91Armed = false;
+    uint16_t fXY91Pmcsr = 0, fXY91Cmd = 0;
+    uint32_t fXY91Bar0 = 0, fXY91Bar1 = 0;
+    void nhiSnapshotSleep();
+    void nhiArmSleep();
+    void nhiRestoreWake();
     phoenix::Path fPath = {};
     phoenix::Path fBranch={};
     unsigned fBranchParent=0,fBranchRoute=0;
@@ -166,10 +174,23 @@ private:
     IOWorkLoop *fWakeLoop=nullptr;
     IOTimerEventSource *fWakeRetry=nullptr;
     unsigned fWakeAttempts=0;
+    xy79::Wake wake79{};
+    uint64_t wakeStart79=0;
+    bool arm79(unsigned ms);
+    void finish79(const char *reason);
+    void step79();
+    uint64_t sleepEntry78=0;
+    bool occupied78=true;
+    unsigned scans78=0;
+    IOService *watch78[3]={};
+    bool downstream79(bool attach);
+    void observe78(bool);
+    IOReturn edge78(unsigned long,IOService *,bool);
+    IOReturn powerStateWillChangeTo(IOPMPowerFlags,unsigned long,IOService *) override;
+    IOReturn powerStateDidChangeTo(IOPMPowerFlags,unsigned long,IOService *) override;
     void cancelWakeRetry();
-    void scheduleWakeRetry();
     static void wakeRetryFired(OSObject *,IOTimerEventSource *);
-    IOReturn wakePhoenix();
+    void wakePhoenix();
     IOReturn setIntelPowerState(unsigned long);
     bool fPreservedPCI=false, fAwaitRemoval=false;
     enum class ChildState : uint8_t { unknown, empty, removing, live };

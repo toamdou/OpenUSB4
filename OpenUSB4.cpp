@@ -2319,9 +2319,28 @@ void OpenUSB4::endTopology() {
         !fAwaitRemoval && !fDmaPath.used && !fOwnPid && !fTbipPathTeardownFailed &&
         ((slot.lastLaneState==7 && !slot.tunnelActive && !pendingCleanup() && inspectBridge(&slot).state==ChildState::empty) ||
          (slot.pciReady && slot.tunnelActive) || (slot.tunnelActive && !fPath.written && !slot.adoptedTunnel))) {
+        auto v78=inspectBridge(&slot);
+        bool empty78=!occupied78 && slot.lastLaneState==7 && v78.state==ChildState::empty && v78.link!=0xffff && !(v78.link&0x2000);
+        bool live78=sleepEntry78 && v78.entry==sleepEntry78 && v78.state==ChildState::live && v78.bound &&
+            v78.link!=0xffff && (v78.link&0x2000) && slot.pciReady && slot.tunnelActive && routerIdentity(&slot,false);
+        setProperty("XY78WakeLink",unsigned(v78.link),32);
+        setProperty("XY78WakeEntry",v78.entry,64);
+        if((!empty78 && !live78) || fSleeping || fPendingProbeMask || __atomic_load_n(&fPciEvent,__ATOMIC_ACQUIRE)){
+            auto first=OSDynamicCast(OSNumber,getProperty("XY78FirstFailure"));
+            if(!first || !first->unsigned32BitValue())setProperty("XY78FirstFailure",v78.link==0xffff?1u:2u,32);
+            recordStage("wake-unverified");return;
+        }
+        if(!wake79.advance(xy79::topology,xy79::publishing))return;
+        auto rd=getPMRootDomain();
+        if(!rd || !setProperty("XY67RouterRestored",kOSBooleanTrue) ||
+           !rd->setProperty(fPCIDevice->getFunctionNumber()==5?"XY70Nhi0Busy":"XY70Nhi1Busy",kOSBooleanFalse) ||
+           !wake79.advance(xy79::publishing,xy79::verified)){
+            setProperty("XY67RouterRestored",kOSBooleanFalse);
+            if(rd)rd->setProperty(fPCIDevice->getFunctionNumber()==5?"XY70Nhi0Busy":"XY70Nhi1Busy",kOSBooleanTrue);
+            wake79.advance(xy79::publishing,xy79::isolated);
+            return;
+        }
         fWakeReconcile=false;
-        setProperty("XY67RouterRestored",kOSBooleanTrue);
-        if (auto rd=getPMRootDomain()) rd->setProperty(fPCIDevice->getFunctionNumber()==5?"XY70Nhi0Busy":"XY70Nhi1Busy",kOSBooleanFalse);
         recordStage("wake-reconciled");
     }
 }
@@ -3912,6 +3931,7 @@ void OpenUSB4::checkEnumeration(USB4PortSlot *slot) {
 
 // Physical lane events only. Sleep and service stop still use teardown directly.
 void OpenUSB4::unplugTunnel(USB4PortSlot *slot) {
+    if(fPhoenix && fWakeReconcile && (fPreservedPCI || occupied78)){recordStage("wake-unplug-deferred");return;}
     if (fPhoenix) fDeparted=true;
     tearDownDownstreamPCIe(slot);
     if (!fPhoenix || fSleeping || !fPhoenixOwned || slot!=&fPorts[0]) return;
@@ -5104,6 +5124,12 @@ bool OpenUSB4::bringUpDownstreamPCIe(USB4PortSlot *slot) {
         return false;
     }
 
+    if(fPhoenix && fWakeReconcile && (occupied78 || fPreservedPCI)){
+        auto v=inspectBridge(slot);
+        if(!xy79::samePath(sleepEntry78,v.entry,v.state==ChildState::live,v.link) || !routerIdentity(slot,false)){
+            recordStage("wake-preserved-isolated");return false;
+        }
+    }
     uint64_t dsRoute = slot->lane0Port;
     char prefix[32];
     snprintf(prefix, sizeof(prefix), "Stage3_DS_P%02u", slot->lane0Port);
@@ -5151,13 +5177,17 @@ bool OpenUSB4::bringUpDownstreamPCIe(USB4PortSlot *slot) {
         auto view=inspectBridge(slot);
         if (view.state!=ChildState::empty || !routerIdentity(slot,false)) return false;
         if (view.link&0x2000) {
+            if(view.link==0xffff || scans78>=6 || sleepEntry78){
+                recordStage("preserved-unverified");return false;
+            }
             if (fScanRetries<6) {
-                ++fScanRetries;
+                ++scans78;++fScanRetries;
                 auto rc=slot->trpBridge->kernelRequestProbe(kIOPCIProbeOptionNeedsScan|kIOPCIProbeOptionDone);
                 recordStage("resume-rescan",int(rc));
             }
             return false;
         }
+        if(fWakeReconcile || sleepEntry78) return false;
         // The PCI branch disappeared and the link is down. Retire only the
         // local side of the old path. A new device may already own the route.
         fDeparted=true;tearDownDownstreamPCIe(slot);return false;
@@ -6914,6 +6944,82 @@ bool OpenUSB4::phoenixGrant() {
     return ok;
 }
 
+// Observe independent power branches without inserting a cycle into IOPower.
+// Observe the actual dock subtree, never infer storage quiescence from a PM ordinal.
+bool OpenUSB4::downstream79(bool attach){
+    auto root=fPortCount==1?fPorts[0].trpBridge:nullptr;
+    auto it=root && !root->isInactive()?IORegistryIterator::iterateOver(root,gIOServicePlane,kIORegistryIterateRecursively):nullptr;
+    unsigned controllers=0,media=0,bridges=0,count=0;
+    IOService *dock=nullptr;
+    while(it && count<512){
+        auto obj=it->getNextObject();if(!obj)break;
+        ++count;
+        auto d=OSDynamicCast(IOService,obj);if(!d)continue;
+        if(d->metaCast("AppleUSBXHCITR")){
+            ++controllers;
+            if(!dock && !d->isInactive()){dock=d;dock->retain();}
+        }
+        if(d->metaCast("IOMedia") || d->metaCast("IOBlockStorageDriver") || d->metaCast("IOUSBMassStorageUASDriver"))++media;
+        if(!strcmp(d->getName(),"SWUS"))++bridges;
+    }
+    bool valid=it && count<512 && it->isValid() && !root->isInactive();
+    OSSafeReleaseNULL(it);
+    setProperty("XY79DockControllers",controllers,32);
+    setProperty("XY79StorageNodes",media,32);
+    setProperty("XY79Drain",!valid?"unknown":media?"unverified":controllers||bridges?"dock":"no-child-observed");
+    if(attach && valid && controllers==1 && dock && !watch78[2]){
+        watch78[2]=dock;dock=nullptr;
+        setProperty("XY79DockEntry",watch78[2]->getRegistryEntryID(),64);
+        watch78[2]->registerInterestedDriver(this);
+    }
+    OSSafeReleaseNULL(dock);
+    return valid && !controllers && !media && !bridges;
+}
+void OpenUSB4::observe78(bool start){
+    if(!start){
+        for(auto &p:watch78)if(p){p->deRegisterInterestedDriver(this);OSSafeReleaseNULL(p);}
+        return;
+    }
+    if(!fPCIDevice || !fPortCount || !fPorts[0].trpBridge)return;
+    auto fn=fPCIDevice->getFunctionNumber();if(fn!=5 && fn!=6)return;
+    auto bus=fPCIDevice->getBusNumber();
+    auto root=IORegistryEntry::fromPath("IOService:/");
+    auto it=root?IORegistryIterator::iterateOver(root,gIOServicePlane,kIORegistryIterateRecursively):nullptr;
+    IOPCIDevice *x=nullptr;
+    while(it){auto obj=it->getNextObject();if(!obj)break;
+        auto d=OSDynamicCast(IOPCIDevice,obj);
+        if(!d || d->isInactive() || d->getBusNumber()!=bus || d->getDeviceNumber()!=0 || d->getFunctionNumber()!=fn-2)continue;
+        if(d->configRead32(0)!=(fn==5?0x15c01022u:0x15c11022u) || x){OSSafeReleaseNULL(x);break;}
+        x=d;x->retain();
+    }
+    if(!it || !it->isValid())OSSafeReleaseNULL(x);
+    OSSafeReleaseNULL(it);OSSafeReleaseNULL(root);
+    if(!x)return;
+    watch78[0]=fPorts[0].trpBridge;watch78[0]->retain();watch78[1]=x;
+    for(auto p:watch78)if(p)p->registerInterestedDriver(this);
+    downstream79(true);
+    setProperty("XY78Mapping",fn==5?"GP11/XHC3.2":"GP12/XHC4.2");
+}
+IOReturn OpenUSB4::edge78(unsigned long n,IOService *d,bool done){
+    uint64_t t=0;clock_get_uptime(&t);
+    if(d && d==watch78[2]){
+        setProperty(done?"XY79DockDid":"XY79DockWill",t,64);
+        setProperty(done?"XY79DockAfter":"XY79DockBefore",n,32);
+    }
+    if(d)for(unsigned j=0;j<2;j++)if(d==watch78[j]){
+        setProperty(j?(done?"XY78XhcDid":"XY78XhcWill"):(done?"XY78RootDid":"XY78RootWill"),t,64);
+        setProperty(j?(done?"XY78XhcAfter":"XY78XhcBefore"):(done?"XY78RootAfter":"XY78RootBefore"),n,32);
+    }
+    return kIOPMAckImplied;
+}
+IOReturn OpenUSB4::powerStateWillChangeTo(IOPMPowerFlags f,unsigned long n,IOService *d){
+    if(fPhoenix && d && (d==watch78[0] || d==watch78[1] || d==watch78[2]))return edge78(n,d,false);
+    return super::powerStateWillChangeTo(f,n,d);
+}
+IOReturn OpenUSB4::powerStateDidChangeTo(IOPMPowerFlags f,unsigned long n,IOService *d){
+    if(fPhoenix && d && (d==watch78[0] || d==watch78[1] || d==watch78[2]))return edge78(n,d,true);
+    return super::powerStateDidChangeTo(f,n,d);
+}
 void OpenUSB4::phoenixBridge() {
     for(auto &slot:fPorts) { OSSafeReleaseNULL(slot.trpBridge); }
     auto root=IORegistryEntry::fromPath("IOService:/");
@@ -7083,8 +7189,8 @@ void OpenUSB4::phoenixRelease(bool sleep) {
         auto &port=fPorts[i];
         // The NHI and PCI root are siblings. NHI power-down alone does not
         // establish that downstream disks have drained their I/O.
-        if (fPath.written && !fDeparted && (!port.trpBridge || port.trpBridge->isInactive() ||
-            trpHasPciChildren(&port) || findLiveTRPChildPciId(&port,nullptr,nullptr,nullptr))) {
+        if ((sleep && occupied78 && (port.tunnelActive || fPath.written)) || (fPath.written && !fDeparted && (!port.trpBridge || port.trpBridge->isInactive() ||
+            trpHasPciChildren(&port) || findLiveTRPChildPciId(&port,nullptr,nullptr,nullptr)))) {
             fPreservedPCI=true;
             setProperty("AMDPath",sleep?"sleep-preserved":"stop-preserved");
         } else if(!fPreservedPCI && (port.tunnelActive || pendingCleanup()) && fRingsStarted && (sleep || !fWakeReconcile || port.tunnelActive)) {
@@ -7120,6 +7226,7 @@ bool OpenUSB4::start(IOService *provider) {
     fPCIOpened = true;
     if (fPhoenix) {
         if (startPhoenix()) {
+            observe78(true);
             if(fPCIDevice && fPhoenixOwned && fBar0Base && fRingsStarted && !fSleeping)
                 if(auto root70=getPMRootDomain())root70->setProperty(fPCIDevice->getFunctionNumber()==5?"XY70Nhi0Busy":"XY70Nhi1Busy",kOSBooleanFalse);
             return true;
@@ -7332,25 +7439,157 @@ void OpenUSB4::cancelWakeRetry() {
         if (fWakeLoop) fWakeLoop->removeEventSource(fWakeRetry);
         OSSafeReleaseNULL(fWakeRetry);
     }
+    if(wake79.active()) finish79("cancelled");
     OSSafeReleaseNULL(fWakeLoop);
     fWakeAttempts=0;
 }
-void OpenUSB4::scheduleWakeRetry() {
-    if (!fPCIDevice || fPCIDevice->isInactive()) return;
-    if (fWakeAttempts>=5) {setProperty("AMDState","wake-recovery-exhausted");recordStage("wake-exhausted");return;}
+bool OpenUSB4::arm79(unsigned ms) {
     if (!fWakeLoop) fWakeLoop=IOWorkLoop::workLoop();
-    if (!fWakeLoop) return;
+    if (!fWakeLoop) return false;
     if (!fWakeRetry) {
         fWakeRetry=IOTimerEventSource::timerEventSource(this,wakeRetryFired);
-        if (!fWakeRetry) return;
-        if (fWakeLoop->addEventSource(fWakeRetry)!=kIOReturnSuccess) {OSSafeReleaseNULL(fWakeRetry);return;}
+        if (!fWakeRetry) return false;
+        if (fWakeLoop->addEventSource(fWakeRetry)!=kIOReturnSuccess) {OSSafeReleaseNULL(fWakeRetry);return false;}
     }
-    fWakeRetry->setTimeoutMS(250U<<fWakeAttempts);
-    setProperty("AMDWakeRetries",++fWakeAttempts,32);
+    return fWakeRetry->setTimeoutMS(ms)==kIOReturnSuccess;
+}
+void OpenUSB4::finish79(const char *reason) {
+    wake79.advance(xy79::starting,xy79::isolated);
+    wake79.advance(xy79::topology,xy79::isolated);
+    wake79.advance(xy79::publishing,xy79::isolated);
+    if (!wake79.finish()) return;
+    uint64_t now=0;clock_get_uptime(&now);
+    setProperty("XY79AckMs",(now-wakeStart79)/1000000ULL,64);
+    setProperty("XY79Ack",wake79.state()==xy79::verified?"verified":reason);
+    // IOPM has no negative ACK. A terminal failure keeps the platform veto.
+    acknowledgeSetPowerState();
 }
 void OpenUSB4::wakeRetryFired(OSObject *owner,IOTimerEventSource *timer) {
     auto self=OSDynamicCast(OpenUSB4,owner);
-    if (self && self->fWakeRetry==timer && self->fSleeping) self->wakePhoenix();
+    if (self && self->fWakeRetry==timer && self->wake79.active()) self->step79();
+}
+void OpenUSB4::step79() {
+    if (!fPCIDevice || fPCIDevice->isInactive()) return finish79("detached");
+    uint64_t now=0;clock_get_uptime(&now);
+    if (now-wakeStart79>=1800000000ULL) return finish79("deadline");
+    unsigned delay=20;
+    if(wake79.state()==xy79::starting){
+        wakePhoenix();
+        if(wake79.state()==xy79::starting){
+            if(!fSleeping || fWakeAttempts>=3) return finish79("start-failed");
+            delay=50u<<fWakeAttempts;
+            setProperty("AMDWakeRetries",++fWakeAttempts,32);
+        }
+    }
+    if(wake79.state()==xy79::verified) return finish79("verified");
+    if(wake79.state()==xy79::isolated) return finish79("publish-error");
+    if(!arm79(delay)) finish79("timer-error");
+}
+
+void OpenUSB4::nhiSnapshotSleep() {
+    fXY91Saved = false;
+    fXY91Armed = false;
+    if (!fPCIDevice || fPCIDevice->isInactive()) return;
+    UInt8 cap = fPmCapOffset;
+    if (cap < 0x40 || cap > 0xf8) {
+        UInt8 off = 0;
+        if (fPCIDevice->findPCICapability(kIOPCIPowerManagementCapability, &off) &&
+            off >= 0x40 && off <= 0xf8) {
+            fPmCapOffset = off;
+            cap = off;
+        } else {
+            cap = 0;
+        }
+    }
+    const uint16_t pm = cap ? fPCIDevice->configRead16(static_cast<UInt8>(cap + 4)) : 0xffffu;
+    const uint16_t cmd = fPCIDevice->configRead16(kIOPCIConfigCommand);
+    const uint32_t b0 = fPCIDevice->configRead32(kIOPCIConfigBaseAddress0);
+    const uint32_t b1 = ((b0 & 0x6u) == 0x4u) ? fPCIDevice->configRead32(kIOPCIConfigBaseAddress1) : 0u;
+    fXY91Pmcsr = pm;
+    fXY91Cmd = cmd;
+    fXY91Bar0 = b0;
+    fXY91Bar1 = b1;
+    fXY91Saved = cap != 0;
+    setProperty("XY91SleepPMCSR", pm, 32);
+    setProperty("XY91SleepCMD", cmd, 32);
+    setProperty("XY91SleepBAR0", b0, 32);
+    setProperty("XY91SleepBAR1", b1, 32);
+    setProperty("XY91NhiSleep", fXY91Saved ? "snapshot" : "no-pmcap");
+}
+
+void OpenUSB4::nhiArmSleep() {
+    if (!fXY91Saved || !fPCIDevice || fPCIDevice->isInactive()) return;
+    if (fPmCapOffset < 0x40 || fPmCapOffset > 0xf8) {
+        setProperty("XY91NhiSleep", "no-pmcap");
+        return;
+    }
+    if ((fXY91Pmcsr & 3u) != 0u) {
+        setProperty("XY91NhiSleep", "skip-not-d0");
+        return;
+    }
+    // Match Wujie Pro nhi1_fix=3 ordering before IOPCIFamily evaluates NHI._PS3:
+    // mask Memory/BusMaster/IO and disable INTx, then enter D3hot with PME clear.
+    const uint16_t newCmd = static_cast<uint16_t>((fXY91Cmd & ~0x0007u) | 0x0400u);
+    fPCIDevice->configWrite16(kIOPCIConfigCommand, newCmd);
+    fPCIDevice->configWrite16(static_cast<UInt8>(fPmCapOffset + 4), 0x8003u);
+    IODelay(5000);
+    fXY91Armed = true;
+    setProperty("XY91NhiSleep", "pre-d3hot");
+    setProperty("XY91SleepPMCSR2", fPCIDevice->configRead16(static_cast<UInt8>(fPmCapOffset + 4)), 32);
+    setProperty("XY91SleepCMD2", fPCIDevice->configRead16(kIOPCIConfigCommand), 32);
+}
+
+void OpenUSB4::nhiRestoreWake() {
+    if (!fXY91Saved) {
+        setProperty("XY91NhiWake", "no-snapshot");
+        return;
+    }
+    if (!fPCIDevice || fPCIDevice->isInactive()) {
+        fXY91Saved = false;
+        fXY91Armed = false;
+        setProperty("XY91NhiWake", "detached");
+        return;
+    }
+    if (fPmCapOffset < 0x40 || fPmCapOffset > 0xf8) {
+        fXY91Saved = false;
+        fXY91Armed = false;
+        setProperty("XY91NhiWake", "no-pmcap");
+        return;
+    }
+    const uint16_t pmBefore = fPCIDevice->configRead16(static_cast<UInt8>(fPmCapOffset + 4));
+    const uint16_t cmdBefore = fPCIDevice->configRead16(kIOPCIConfigCommand);
+    setProperty("XY91WakePMCSR", pmBefore, 32);
+    setProperty("XY91WakeCMD0", cmdBefore, 32);
+    if (!fXY91Armed && (pmBefore & 3u) == 0u) {
+        fXY91Saved = false;
+        fXY91Armed = false;
+        setProperty("XY91NhiWake", "not-needed");
+        return;
+    }
+    // Wujie Pro nhi1RestoreWake(): D0 first, then restore BAR0/BAR1 and COMMAND.
+    fPCIDevice->configWrite16(static_cast<UInt8>(fPmCapOffset + 4), 0x8000u);
+    IODelay(2000);
+    if ((fXY91Bar0 & ~0xFu) >= 0x100000u) {
+        fPCIDevice->configWrite32(kIOPCIConfigBaseAddress0, fXY91Bar0);
+        if ((fXY91Bar0 & 0x6u) == 0x4u)
+            fPCIDevice->configWrite32(kIOPCIConfigBaseAddress1, fXY91Bar1);
+    }
+    fPCIDevice->configWrite16(kIOPCIConfigCommand, fXY91Cmd ? fXY91Cmd : 0x0006u);
+    IODelay(1000);
+    const uint16_t pmAfter = fPCIDevice->configRead16(static_cast<UInt8>(fPmCapOffset + 4));
+    const uint16_t cmdAfter = fPCIDevice->configRead16(kIOPCIConfigCommand);
+    const uint32_t b0After = fPCIDevice->configRead32(kIOPCIConfigBaseAddress0);
+    setProperty("XY91WakePMCSR2", pmAfter, 32);
+    setProperty("XY91WakeCMD", cmdAfter, 32);
+    setProperty("XY91WakeBAR0", b0After, 32);
+    const bool ok = (pmAfter & 3u) == 0u && (cmdAfter & 0x2u) != 0u;
+    if (ok) {
+        fXY91Saved = false;
+        fXY91Armed = false;
+        setProperty("XY91NhiWake", "restored");
+    } else {
+        setProperty("XY91NhiWake", "incomplete");
+    }
 }
 
 IOReturn OpenUSB4::setPowerState(unsigned long powerStateOrdinal, IOService * /*whatDevice*/) {
@@ -7358,16 +7597,19 @@ IOReturn OpenUSB4::setPowerState(unsigned long powerStateOrdinal, IOService * /*
         cancelWakeRetry();
         if (!powerStateOrdinal && !fSleeping) {
             uint64_t start66=0;clock_get_uptime(&start66);
-            fSleepDeadline=start66+850000000ULL;
+            setProperty("XY78NhiSleep",start66,64);fSleepDeadline=start66+850000000ULL;
             __atomic_store_n(&fSleeping,true,__ATOMIC_RELEASE);
             if (auto rd=getPMRootDomain()) if (fPCIDevice) {
                 const bool first=fPCIDevice->getFunctionNumber()==5;
                 rd->setProperty(first?"XY59NHI0":"XY59NHI1",kOSBooleanFalse);
+                rd->setProperty(first?"XY78Empty0":"XY78Empty1",kOSBooleanFalse);
                 rd->setProperty(first?"XY72NHI0":"XY72NHI1",uint64_t(0),32);
             }
             // Synchronize with workloop callbacks before taking a topology snapshot.
             teardownInterrupts();
-            recordStage("sleep-drained");
+            recordStage("sleep-frozen");
+            sleepEntry78=0;occupied78=true;scans78=0;
+            setProperty("XY78FirstFailure",uint64_t(0),32);
             if(auto root70=getPMRootDomain())if(fPCIDevice)root70->setProperty(fPCIDevice->getFunctionNumber()==5?"XY70Nhi0Busy":"XY70Nhi1Busy",kOSBooleanTrue);
             for(unsigned i=0;i<50 && __atomic_load_n(&ringOwner69,__ATOMIC_ACQUIRE);++i)IOSleep(1);
             if(__atomic_load_n(&ringOwner69,__ATOMIC_ACQUIRE)){
@@ -7376,6 +7618,15 @@ IOReturn OpenUSB4::setPowerState(unsigned long powerStateOrdinal, IOService * /*
                 ringHeld70=true;return kIOPMAckImplied;
             }
             const unsigned epoch69=__atomic_load_n(&topology69,__ATOMIC_ACQUIRE);
+            if(fPortCount==1){
+                auto v=inspectBridge(&fPorts[0]);
+                occupied78=!downstream79(false) || v.state!=ChildState::empty || v.link==0xffff || (v.link&0x2000);
+                if(v.state==ChildState::live)sleepEntry78=v.entry;
+                setProperty("XY78SleepEntry",sleepEntry78,64);
+                setProperty("XY78SleepLink",unsigned(v.link),32);
+                setProperty("XY78SleepChild",unsigned(v.state),32);
+                setProperty("XY78Topology",epoch69,32);
+            }
             if (fPortCount==1 && fRingsStarted && fPhoenixOwned && !fPendingProbeMask &&
                 fPCIDevice && !fPCIDevice->isInactive()) {
                 auto &port=fPorts[0];
@@ -7384,7 +7635,7 @@ IOReturn OpenUSB4::setPowerState(unsigned long powerStateOrdinal, IOService * /*
                 if (port.lane0CapOff && cfgRead(0,kUSB4SpacePort,port.lane0Port,port.lane0CapOff,2,lane,30,nullptr,true)) {
                     port.lastLaneState=(lane[1]>>26)&15;
                     auto snapshot=inspectBridge(&port);
-                    if (port.lastLaneState==7 && snapshot.state==ChildState::empty && !(snapshot.link&0x2000)) {
+                    if (!occupied78 && !fPreservedPCI && !__atomic_load_n(&fPciEvent,__ATOMIC_ACQUIRE) && port.lastLaneState==7 && snapshot.state==ChildState::empty && !(snapshot.link&0x2000)) {
                         fDeparted=true;
                         fAwaitRemoval=false;
                         if (fXdUp || fNetRingStarted) {tbipTearDown(false,true);fXdUp=false;clearPeerReport();}
@@ -7441,7 +7692,8 @@ IOReturn OpenUSB4::setPowerState(unsigned long powerStateOrdinal, IOService * /*
             auto lid=rd->getProperty("AppleClamshellState");
             return fresh && (lid==kOSBooleanTrue || lid==kOSBooleanFalse) && lid==rd->getProperty("XY69Closed");
         };
-            if (__atomic_load_n(&fPciEvent,__ATOMIC_ACQUIRE)) empty=false;
+            if (occupied78 || wake79.state()==xy79::isolated || __atomic_load_n(&fPciEvent,__ATOMIC_ACQUIRE) || !downstream79(false)) empty=false;
+            setProperty("XY78Downstream",empty?"empty":"unverified-no-grant");
             const bool allowed66=id66 && rd && (rd->getProperty("XY66Maintenance")!=kOSBooleanTrue || recovered67) && current69();
             bool uncertain70=false;
             if(empty && allowed66 && deep59 && rd && rd->getProperty("XY59Request")==kOSBooleanTrue && fRingsStarted && fBar0Base && !fNetRingStarted){
@@ -7464,6 +7716,7 @@ IOReturn OpenUSB4::setPowerState(unsigned long powerStateOrdinal, IOService * /*
                __atomic_load_n(&fPciEvent,__ATOMIC_ACQUIRE)){empty=false;ack=-6;}
             if(rd && fPCIDevice){
                 bool first70=fPCIDevice->getFunctionNumber()==5;
+                rd->setProperty(first70?"XY78Empty0":"XY78Empty1",empty && allowed66 && !uncertain70 && ack>0?kOSBooleanTrue:kOSBooleanFalse);
                 rd->setProperty(first70?"XY70Nhi0Id":"XY70Nhi1Id",id66,32);
                 rd->setProperty(first70?"XY70Nhi0Ms":"XY70Nhi1Ms",elapsed66(),32);
                 rd->setProperty(first70?"XY70Nhi0Rc":"XY70Nhi1Rc",static_cast<unsigned>(ack),32);
@@ -7475,22 +7728,32 @@ IOReturn OpenUSB4::setPowerState(unsigned long powerStateOrdinal, IOService * /*
             setProperty("XY64RouterResult",static_cast<unsigned>(ack),32);
             fXY42Idle=false;
             phoenixRelease(true);
-            if (empty && !pendingCleanup() && !fOwnPid && !fDmaPath.used && !fNetHeld && !fControlHeld && !fTbipPathTeardownFailed &&
+            if (deep59) nhiSnapshotSleep();
+            if (empty && !fPreservedPCI && !__atomic_load_n(&fPciEvent,__ATOMIC_ACQUIRE) && elapsed66()<=850 &&
+                !pendingCleanup() && !fOwnPid && !fDmaPath.used && !fNetHeld && !fControlHeld && !fTbipPathTeardownFailed &&
                 epoch69==__atomic_load_n(&topology69,__ATOMIC_ACQUIRE) && !fPendingProbeMask &&
-                (!deep59 || !allowed66 || ack>0) && fXY42Idle && !fRingsStarted && !fNetRingStarted && !fPhoenixOwned && !fPCIDevice->isInactive()) {
+                (!deep59 || (allowed66 && ack>0 && current69())) && fXY42Idle && !fRingsStarted && !fNetRingStarted && !fPhoenixOwned && !fPCIDevice->isInactive()) {
+                if (deep59) nhiArmSleep();
                 const auto rc=fPCIDevice->enablePCIPowerManagement(kPCIPMCSPowerStateD3);
                 fXY42D3=rc==kIOReturnSuccess;
                 const bool first=fPCIDevice->getFunctionNumber()==5;
-                if (rd && ack>0 && current69() && fXY42D3 && elapsed66()<=850 &&
+                if (rd && xy79::grant(ack>0,current69(),fXY42D3,elapsed66(),__atomic_load_n(&fPciEvent,__ATOMIC_ACQUIRE)!=0) &&
                     rd->setProperty(first?"XY66NHI0":"XY66NHI1",id66,32) &&
-                    rd->setProperty(first?"XY72NHI0":"XY72NHI1",id66,32) && current69())
+                    rd->setProperty(first?"XY72NHI0":"XY72NHI1",id66,32) && current69() && elapsed66()<=850 &&
+                    !__atomic_load_n(&fPciEvent,__ATOMIC_ACQUIRE))
                     rd->setProperty(key,kOSBooleanTrue);
                 setProperty("XY42SleepD3",fXY42D3?"requested":"denied");
             } else setProperty("XY42SleepD3","skipped");
             setProperty("AMDState","sleep");
             recordStage("sleep-end",ack);
         } else if (powerStateOrdinal && fSleeping) {
-            return wakePhoenix();
+            clock_get_uptime(&wakeStart79);
+            setProperty("XY79Ack","pending");
+            wake79.begin();
+            if(arm79(1)) return 10000000; // microseconds, IOPM watchdog above local retry budget
+            wake79.advance(xy79::starting,xy79::isolated);
+            wake79.finish();
+            setProperty("XY79Ack","timer-unavailable");
         }
         return kIOPMAckImplied;
     }
@@ -7533,10 +7796,12 @@ bool OpenUSB4::recoverHeldDMA() {
     return idle;
 }
 
-IOReturn OpenUSB4::wakePhoenix() {
+void OpenUSB4::wakePhoenix() {
+    uint64_t t78=0;clock_get_uptime(&t78);setProperty("XY78NhiWake",t78,64);
             if(auto rd=getPMRootDomain())if(fPCIDevice)rd->setProperty(fPCIDevice->getFunctionNumber()==5?"XY59NHI0":"XY59NHI1",kOSBooleanFalse);
             // Do not map BAR0 until PCI power has actually returned, even if policy restore succeeds.
-            if(!fPCIDevice || fPCIDevice->isInactive()){fSleeping=false;setProperty("AMDState","wake-detached");return kIOPMAckImplied;}
+            if(!fPCIDevice || fPCIDevice->isInactive()){fSleeping=false;setProperty("AMDState","wake-detached");return;}
+            nhiRestoreWake();
             fWakeReconcile=true;
             recordStage("wake-attempt",int(fWakeAttempts));
             setProperty("XY67RouterRestored",kOSBooleanFalse);
@@ -7544,7 +7809,7 @@ IOReturn OpenUSB4::wakePhoenix() {
             if(fXY42D3) {
                 const auto rc=fPCIDevice->enablePCIPowerManagement(kPCIPMCSPowerStateD0);
                 policy67=rc==kIOReturnSuccess;setProperty("XY42PolicyRestored",policy67);
-                if (!policy67) {setProperty("AMDState","wake-policy-pending");scheduleWakeRetry();return kIOPMAckImplied;}
+                if (!policy67) {setProperty("AMDState","wake-policy-pending");return;}
                 fXY42D3=false;
             }
             UInt8 cap=0;unsigned pm=0xffffu,elapsed=0;
@@ -7560,22 +7825,24 @@ IOReturn OpenUSB4::wakePhoenix() {
             }
             setProperty("XY57WakePMCSR",pm,32);setProperty("XY57WakeWaitMs",elapsed,32);
             if(fPCIDevice->isInactive() || pm==0xffffu || !xy57::memoryReady(pm,fPCIDevice->configRead16(4))){
-                setProperty("AMDState","wake-no-d0-or-memory");scheduleWakeRetry();return kIOPMAckImplied;
+                setProperty("AMDState","wake-no-d0-or-memory");return;
             }
             if (!recoverHeldDMA()) {
-                setProperty("AMDState","wake-dma-quarantined");scheduleWakeRetry();return kIOPMAckImplied;
+                setProperty("AMDState","wake-dma-quarantined");return;
             }
             fSleepDeadline=0;
+            wake79.advance(xy79::starting,xy79::topology);
             __atomic_store_n(&fSleeping,false,__ATOMIC_RELEASE);
             if (!startPhoenix()) {
                 phoenixRelease();__atomic_store_n(&fSleeping,true,__ATOMIC_RELEASE);
-                setProperty("AMDState","wake-retry");scheduleWakeRetry();
+                wake79.advance(xy79::topology,xy79::starting);
+                setProperty("AMDState","wake-retry");
             }
             else if(policy67 && fPortCount==1 && fPhoenixOwned && fRingsStarted && fHotPlugTimer){
                 setProperty("AMDState","wake-awaiting-topology");
-                fPendingProbeMask|=1;fHotPlugTimer->setTimeoutMS(200);
+                fPendingProbeMask|=1;fHotPlugTimer->setTimeoutMS(1);
             }
-    return kIOPMAckImplied;
+    return;
 }
 
 IOReturn OpenUSB4::setIntelPowerState(unsigned long powerStateOrdinal) {
@@ -7827,7 +8094,7 @@ IOReturn OpenUSB4::setIntelPowerState(unsigned long powerStateOrdinal) {
 
 void OpenUSB4::stop(IOService *provider) {
     if (fPhoenix) {
-        PMstop();cancelWakeRetry();phoenixRelease();
+        observe78(false);cancelWakeRetry();PMstop();phoenixRelease();
         OSSafeReleaseNULL(fNetController);
         if (fPCIDevice && fPCIOpened) fPCIDevice->close(this);
         fPCIOpened=false;fPCIDevice=nullptr;super::stop(provider);return;

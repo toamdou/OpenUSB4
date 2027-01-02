@@ -32,7 +32,7 @@ all: $(BIN)
 build:
 	mkdir -p build
 
-build/OpenUSB4.o: OpenUSB4.cpp Phoenix.hpp PhoenixProtocol.hpp OpenUSB4.hpp USB4Regs.hpp TBReportNodes.hpp TBNetwork.hpp edge.hpp idle.hpp router.hpp | build
+build/OpenUSB4.o: OpenUSB4.cpp Phoenix.hpp PhoenixProtocol.hpp OpenUSB4.hpp Wake79.hpp USB4Regs.hpp TBReportNodes.hpp TBNetwork.hpp edge.hpp idle.hpp router.hpp | build
 	clang++ $(CXXFLAGS) -MMD -MP -c OpenUSB4.cpp -o $@
 
 build/XDomain.o: XDomain.cpp OpenUSB4.hpp Phoenix.hpp PhoenixProtocol.hpp USB4Regs.hpp TBNetwork.hpp | build
