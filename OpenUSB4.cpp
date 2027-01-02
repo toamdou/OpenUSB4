@@ -7070,7 +7070,7 @@ void OpenUSB4::phoenixClear() {
 }
 bool OpenUSB4::startPhoenix() {
     if (fControlHeld || fNetHeld) return false;
-    setProperty("AMDSourceRevision","R78");
+    setProperty("AMDSourceRevision","R79");
     fRestartPending=false;fRetiredMask[0]=fRetiredMask[1]=0;
     fPeerPublished=fDromAttempted=false;fPeerRate=0;fPeerProperties.reset();
     fIdleChecks=fPeerRequests=fPeerSequences=0;

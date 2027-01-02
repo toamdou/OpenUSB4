@@ -3,7 +3,7 @@
 <p align="center"><b>面向 AMD Phoenix 双 USB4 控制器的 macOS 原生驱动</b><br>星耀 14 · Ryzen 7 H 255 · Dell WD19TB 雷雳 3 扩展坞 · Mac mini（M2）直连</p>
 
 <p align="center">
-  <a href="https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/tree/main"><img alt="源码 R79" src="https://img.shields.io/badge/source-R78-2563eb"></a>
+  <a href="https://github.com/toamdou/OpenUSB4-Xingyao14-R7H255/tree/main"><img alt="源码 R79" src="https://img.shields.io/badge/source-R79-2563eb"></a>
   <img alt="macOS 26 Tahoe" src="https://img.shields.io/badge/macOS-26%20Tahoe-blue">
   <img alt="x86_64" src="https://img.shields.io/badge/arch-x86__64-lightgrey">
   <a href="LICENSE"><img alt="BSD 3-Clause" src="https://img.shields.io/badge/license-BSD--3--Clause-green"></a>
@@ -120,7 +120,7 @@ R78 已通过构建与离线检查。Mac mini（M2）实际返回的属性和系
 
 ## 安装与编译
 
-R78 从源码构建。开发环境为 macOS、Xcode Command Line Tools 和包含 `Kernel.framework` 的 macOS SDK。
+R79 从源码构建。开发环境为 macOS、Xcode Command Line Tools 和包含 `Kernel.framework` 的 macOS SDK。
 
 | 命令 | 产物或检查内容 |
 | --- | --- |
@@ -129,7 +129,7 @@ R78 从源码构建。开发环境为 macOS、Xcode Command Line Tools 和包含
 
 1. 备份 EFI，将 `OpenUSB4.kext` 放入 `EFI/OC/Kexts/`，在 `Kernel → Add` 中启用，停用匹配同一控制器的其他驱动。
 2. 在 OpenCore 的 `boot-args` 中加入下方参数。使用按 UUID 绑定驱动的电源服务时，同步更新 OpenUSB4 的 UUID。
-3. 重启后在 IORegistry 中核对 `AMDSourceRevision=R78` 和两路 `AMDMode`。连接另一台主机后，`AMDPeerProperties=received` 表示已解析对端身份，可在雷雳设备节点查看 `XDomainUUID` 和对端提供的字段。
+3. 重启后在 IORegistry 中核对 `AMDSourceRevision=R79` 和两路 `AMDMode`。连接另一台主机后，`AMDPeerProperties=received` 表示已解析对端身份，可在雷雳设备节点查看 `XDomainUUID` 和对端提供的字段。
 
 ### 启动参数
 
